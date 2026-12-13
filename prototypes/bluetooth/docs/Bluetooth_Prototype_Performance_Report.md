@@ -1,221 +1,172 @@
-# iTantra Bluetooth Prototype Performance Report
+# iTantra SIH'26 Bluetooth Prototype Final Report
 
 ## 1. Project Overview
 
 **Project Name:** iTantra (`com.itantra.transceiver`)  
-**Prototype Purpose:** Validate reliable, offline, peer-to-peer text and structured packet transport between two physical Android smartphones without Wi-Fi, cellular data, or internet infrastructure.
+**Objective:** Implement, document, and empirically compare **Bluetooth Classic RFCOMM** and **Bluetooth Low Energy (BLE) GATT** for offline peer-to-peer messaging between Android smartphones, including chunked large-message transmission (`500 B`, `1 KB`, `2 KB`), CRC32 integrity verification, delivery reliability, round-trip time (RTT), short-range behaviour, and observational battery telemetry.
 
-The iTantra application is an offline semantic transceiver designed to exchange messages directly between nearby mobile devices. Before integrating higher-level semantic encoding or audio pipelines, this prototype establishes and benchmarks the underlying short-range wireless transport layer using two Android Bluetooth transports:
-
-1. **Bluetooth Classic RFCOMM (Serial Port Profile / SPP):** A connection-oriented, stream-based byte transport over BR/EDR (`BluetoothServerSocket` / `BluetoothSocket`). Once paired and connected, RFCOMM provides a continuous bidirectional byte stream well suited for low-latency text and frame transmission.
-2. **Bluetooth Low Energy (BLE) GATT (Generic Attribute Profile):** A packet-oriented, attribute-based transport over LE (`BluetoothGattServer` / `BluetoothGatt`). One device acts as a Peripheral advertising a custom GATT service, while the other acts as a Central scanning, connecting over `TRANSPORT_LE`, subscribing to notifications via the Client Characteristic Configuration Descriptor (CCCD), and exchanging chunked frames over RX Write and TX Notify characteristics.
-
-By supporting both transports behind a unified `BluetoothTransport` abstraction and benchmarking them via an in-app **Bluetooth Test Lab**, this prototype establishes baseline delivery reliability, round-trip latency (RTT), and short-range behaviour for the broader iTantra system.
+The iTantra application serves as an offline semantic transceiver. Before adding higher-level compression or audio layers, this prototype validates the underlying Bluetooth transport layer using a unified `BluetoothTransport` interface supporting both:
+1. **Bluetooth Classic RFCOMM (`BluetoothManager.kt`):** Stream-based BR/EDR link (`SERVICE_UUID = 8ce255c0-200a-11e0-ac64-0800200c9a66`) using `StreamLineDecoder` for reliable `\n`-delimited framing across partial reads.
+2. **BLE GATT (`BleManager.kt`):** Attribute-based LE link using dedicated GATT UUIDs (`BLE_SERVICE_UUID = b7e60001-4a7d-4e20-9a11-8ce255c00001`, RX Write `...0002`, TX Notify `...0003` + CCCD `0x2902`), MTU negotiation (`requestMtu(512)`), ATT-safe chunking (`BleFramer` / `BleReassembler`), and serialized write/notify callback sequencing (`CountDownLatch`).
 
 ---
 
-## 2. Hardware and Software Setup
+## 2. Hardware, Software Setup & Connection Instructions
 
-### Test Hardware
-- **Sender Device (Central / Client in recorded tests):** Samsung Galaxy S23 (`Preksha's S23` in exported CSV logs)
-- **Receiver Device (Server / Peripheral in recorded tests):** Samsung Galaxy A50 (`Paramesh's A50` in exported CSV logs), running **Android 11 (API 30)** with BLE hardware support (`android.hardware.bluetooth_le = true`)
+### Test Devices
+- **Sender Device (Central / Client):** Samsung Galaxy S23 (`Preksha's S23`, `samsung SM-S911B`, running `Android 17 (API 37)` as recorded in Phase 4 CSV exports)
+- **Receiver Device (Server / Peripheral):** Samsung Galaxy A50 (`Paramesh's A50`, running **Android 11 / API 30**, `android.hardware.bluetooth_le = true`)
 
-### Software Stack
-- **IDE:** Android Studio (`2026.1.4`)
-- **Language:** Kotlin (`2.2.10`)
-- **UI Framework:** Jetpack Compose (Material 3, Compose BOM `2026.02.01`)
-- **Build System:** Android Gradle Plugin (`9.4.0`), Gradle Wrapper (`9.6.0`), `compileSdk = 37`, `targetSdk = 37`, `minSdk = 24`
-- **Platform APIs:** Android Bluetooth Classic (`BluetoothAdapter`, `BluetoothServerSocket`, `BluetoothSocket`) and Android BLE (`BluetoothLeAdvertiser`, `BluetoothLeScanner`, `BluetoothGattServer`, `BluetoothGatt`)
+### Software Stack & Permissions
+- **IDE / Build:** Android Studio (`2026.1.4`), Kotlin `2.2.10`, Jetpack Compose (Material 3, BOM `2026.02.01`), AGP `9.4.0`, Gradle `9.6.0` (`minSdk = 24`, `compileSdk = 37`, `targetSdk = 37`).
+- **Permissions (`AndroidManifest.xml`):**
+  - Android 11 and below (`API <= 30`, Galaxy A50): `BLUETOOTH`, `BLUETOOTH_ADMIN`, and `ACCESS_FINE_LOCATION` (`maxSdkVersion="30"`), plus device **Location** enabled for BLE scanning.
+  - Android 12+ (`API >= 31`, Galaxy S23): `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` (`usesPermissionFlags="neverForLocation"`), and `BLUETOOTH_ADVERTISE`.
 
-### Android Permissions (`AndroidManifest.xml` & Runtime)
-- **Legacy / Android 11 and below (API ≤ 30):**
-  - `android.permission.BLUETOOTH` (`maxSdkVersion="30"`)
-  - `android.permission.BLUETOOTH_ADMIN` (`maxSdkVersion="30"`)
-  - `android.permission.ACCESS_FINE_LOCATION` (`maxSdkVersion="30"`)
-- **Android 12 and above (API 31+):**
-  - `android.permission.BLUETOOTH_CONNECT`
-  - `android.permission.BLUETOOTH_SCAN` (`android:usesPermissionFlags="neverForLocation"`)
-  - `android.permission.BLUETOOTH_ADVERTISE`
-- **Hardware feature declarations:**
-  - `<uses-feature android:name="android.hardware.bluetooth" android:required="true" />`
-  - `<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />`
-
-#### Android 11 Location Requirement for BLE Scanning
-On the **Samsung Galaxy A50 (Android 11 / API 30)** and other Android 6–11 devices, `BluetoothLeScanner.startScan()` requires **both** `ACCESS_FINE_LOCATION` granted at runtime **and** the system **Location** toggle enabled in Quick Settings/System Settings; otherwise BLE scans return zero devices. On Android 12+ devices, `BLUETOOTH_SCAN` with `neverForLocation` avoids requiring location permission.
-
-### Installation and Execution Instructions
-1. Build the debug APK from the repository root:
-   ```bat
-   gradlew.bat :app:assembleDebug
-   ```
-   (Or run `prototypes\bluetooth\scripts\build.bat`.)
-2. Install the APK (`app\build\outputs\apk\debug\app-debug.apk`) on both physical phones via Android Studio (**Run**) or ADB:
-   ```bat
-   adb -s <SENDER_SERIAL> install -r app\build\outputs\apk\debug\app-debug.apk
-   adb -s <RECEIVER_SERIAL> install -r app\build\outputs\apk\debug\app-debug.apk
-   ```
-3. Launch **iTantra** on both phones and accept the requested Bluetooth (and Location on Android ≤ 11) runtime permissions.
-
-#### Running in Classic RFCOMM Mode
-1. Enable **Bluetooth** on both phones and pair them once via Android **Settings → Bluetooth**.
-2. In iTantra's **Transceiver** tab, select **Classic RFCOMM** on both phones.
-3. On the receiver phone (Galaxy A50), tap **START RECEIVER**.
-4. On the sender phone (Galaxy S23), tap **REFRESH PAIRED DEVICES**, select the receiver under **Paired devices**, and tap **CONNECT**.
-
-#### Running in BLE Mode
-1. Enable **Bluetooth** on both phones (and ensure **Location** is ON for any Android ≤ 11 device).
-2. In iTantra's **Transceiver** tab, select **BLE** on both phones.
-3. On the peripheral/receiver phone (Galaxy A50), tap **START BLE SERVER**.
-4. On the central/sender phone (Galaxy S23), tap **SCAN BLE DEVICES**, select the discovered peer under **Discovered BLE devices**, and tap **CONNECT**.
+### Build, Install & Connection Instructions
+1. **Build & Install:** Run `gradlew.bat :app:assembleDebug` (or `prototypes\bluetooth\scripts\build.bat`) and install `app\build\outputs\apk\debug\app-debug.apk` on both phones via Android Studio or `adb install -r`.
+2. **Classic RFCOMM Connection:**
+   - Enable Bluetooth on both phones and pair them in Android **Settings → Bluetooth**.
+   - Select **Classic RFCOMM** on both phones in the **Transceiver** tab.
+   - Tap **START RECEIVER** on the Galaxy A50; tap **REFRESH PAIRED DEVICES**, select `Paramesh's A50`, and tap **CONNECT** on the Galaxy S23.
+3. **BLE GATT Connection:**
+   - Enable Bluetooth on both phones (and ensure **Location** is ON for Android ≤ 11).
+   - Select **BLE** on both phones in the **Transceiver** tab.
+   - Tap **START BLE SERVER** on the Galaxy A50; tap **SCAN BLE DEVICES**, select the discovered peer, and tap **CONNECT** on the Galaxy S23.
 
 ---
 
-## 3. Implementation Details
+## 3. Architecture & Implementation Details
 
-All Bluetooth and Test Lab components live in package `com.itantra.transceiver`:
+All implementation files live in package `com.itantra.transceiver` and are packaged verbatim in `prototypes/bluetooth/src/`:
 
-| File | Responsibility |
-| :--- | :--- |
-| `BluetoothTransport.kt` | Defines `TransportMode` (`RFCOMM`, `BLE`), `TransportConnectionState` (`DISCONNECTED`, `LISTENING`, `CONNECTING`, `CONNECTED`), and the shared `BluetoothTransport` interface (`Listener`, `AckListener`, lifecycle, and synchronous/async send methods). |
-| `BluetoothManager.kt` | Implements `BluetoothTransport` for Bluetooth Classic RFCOMM using `SERVICE_UUID = 8ce255c0-200a-11e0-ac64-0800200c9a66`. Manages `BluetoothServerSocket` (`listenUsingRfcommWithServiceRecord`) and `BluetoothSocket` (`createRfcommSocketToServiceRecord`) on `ioExecutor`, ordered UTF-8 line writes on a single-threaded `writeExecutor` protected by `streamWriteLock`, and session isolation via `sessionGeneration`. |
-| `BleManager.kt` | Implements `BluetoothTransport` for BLE Peripheral/GATT Server and Central/GATT Client using dedicated GATT UUIDs, `BleFramer`, `BleReassembler`, `requestMtu(512)`, serialized GATT writes/notifications (`CountDownLatch`), and API 33+ vs legacy GATT branching. |
-| `TestProtocol.kt` | Defines the `\u0002ITANTRA:` wire protocol (`T\|` test frames padded to exact target byte lengths and `A\|` ACK frames), `TestStatisticsCalculator`, and `TestLabCsvExporter`. |
-| `TestLabController.kt` | Runs non-overlapping performance tests on a dedicated background `ExecutorService`, captures monotonic timestamps with `SystemClock.elapsedRealtimeNanos()`, deduplicates ACKs, expires timed-out messages, aborts cleanly on disconnection, and emits coalesced `TestLabSnapshot` updates to Compose. |
-| `TestLabScreen.kt` | Jetpack Compose UI for the **Bluetooth Test Lab** tab: test configuration inputs, **START TEST** / **STOP TEST** / **RESET RESULTS** / **EXPORT CSV** buttons, results dashboard, and recent packet log. |
-| `MainActivity.kt` | Hosts the **Transceiver** and **Bluetooth Test Lab** tabs, transport selector (`Classic RFCOMM` / `BLE`), runtime permissions for Android ≤ 11 and Android 12+, Bluetooth enable prompt, and Storage Access Framework CSV export (`ActivityResultContracts.CreateDocument("text/csv")`). |
-| `AndroidManifest.xml` | Declares Bluetooth hardware features and API-scoped Bluetooth and location permissions. |
-| `BleFramingUnitTest.kt` | JVM unit tests for distinct UUIDs, 100-byte chunking at default MTU 23 (20-byte chunks), split multi-byte UTF-8 reassembly, coalesced lines, buffer clearing, and MTU 512 framing. |
-| `TestLabUnitTest.kt` | JVM unit tests for 100-byte protocol integrity validation, chat isolation, ACK parsing, min/max/avg/median RTT, `RTT / 2` estimate, duplicate/stale ACK rejection, send failure vs timeout handling, and CSV formatting. |
-
-### BLE Service & Characteristic UUIDs
-`BleManager.kt` uses dedicated UUIDs separate from RFCOMM's `SERVICE_UUID`:
-- **BLE Service UUID:** `b7e60001-4a7d-4e20-9a11-8ce255c00001`
-- **RX Write Characteristic UUID (Client → Server):** `b7e60001-4a7d-4e20-9a11-8ce255c00002` (`PROPERTY_WRITE | PROPERTY_WRITE_NO_RESPONSE`)
-- **TX Notify Characteristic UUID (Server → Client):** `b7e60001-4a7d-4e20-9a11-8ce255c00003` (`PROPERTY_NOTIFY`)
-- **CCCD Descriptor UUID:** `00002902-0000-1000-8000-00805f9b34fb`
-
-### Messaging, Chunking, Notifications & ACK Mechanics
-- **Advertising & Discovery:** `BleManager.startServer()` places only `BLE_SERVICE_UUID` in the primary advertisement packet and the device name in the scan response to remain within the 31-byte BLE advertising limit. `startScan()` filters by `BLE_SERVICE_UUID` in `SCAN_MODE_LOW_LATENCY`.
-- **Connection & CCCD Handshake:** The Central connects via `device.connectGatt(..., BluetoothDevice.TRANSPORT_LE)`, requests MTU `512`, discovers services, enables local notifications (`setCharacteristicNotification`), and writes `ENABLE_NOTIFICATION_VALUE` to the CCCD. Both sides transition to `CONNECTED` only after CCCD subscription succeeds.
-- **Chunking & Reassembly (`BleFramer` / `BleReassembler`):** Outgoing messages are encoded as UTF-8 bytes terminated by `\n` (`0x0A`) and split into slices of `(mtu - 3).coerceAtLeast(20)` bytes. Even if MTU remains at the 23-byte default (20-byte payload), a 100-byte test message + `\n` (101 bytes) transmits across six chunks (`5 × 20 + 1` bytes). `BleReassembler` buffers raw bytes until `\n` before decoding UTF-8, preserving multi-byte UTF-8 sequences split across chunks.
-- **Serialized GATT Queue:** Android BLE allows one in-flight GATT write/notification at a time. `BleManager.sendFramedLineInternal` acquires `writeLock` and awaits a `CountDownLatch` completed by `onCharacteristicWrite` (Client) or `onNotificationSent` (Server) before transmitting the next chunk.
-- **ACK & Test Lab Protocol Isolation:** `TestProtocol` prefixes test frames with non-printable STX (`\u0002ITANTRA:T|<sessionId>|<seq>|<messageId>|<payloadBytes>|<padding>`) and ACKs with `\u0002ITANTRA:A|<sessionId>|<seq>|<messageId>`. Incoming reader callbacks check `TestProtocol.isProtocolFrame(line)`:
-  - Valid test frames trigger an automatic ACK on `writeExecutor` without appearing in chat.
-  - Malformed or truncated test frames are discarded without an ACK.
-  - Matching ACKs invoke `AckListener` directly on the background reader/GATT callback thread (avoiding main-thread `Handler` jitter) and are deduplicated by `(sessionId, sequenceNumber, messageId)`.
-- **Disconnection & Reconnection:** Both `BluetoothManager` and `BleManager` track `sessionGeneration` so disconnecting or switching transports cleans up sockets/GATT handles without race conditions. In server/peripheral mode, remote disconnection automatically returns the receiver to `LISTENING` so the sender can reconnect. If a connection drops mid-test, `TestLabController.onConnectionLost()` aborts the run and marks pending packets as failed/cancelled.
-- **CSV Export:** `TestLabCsvExporter` serializes per-message rows (`session_id`, `transport_mode`, `local_device`, `remote_device`, `configured_size_bytes`, `actual_size_bytes`, `distance_m`, `delay_ms`, `sequence_number`, `message_id`, `send_status`, `ack_status`, `rtt_ms`) and summary metrics, saved via Android's Storage Access Framework (`CreateDocument("text/csv")`) on a background executor.
+- **`BluetoothTransport.kt`:** Shared interface (`TransportMode.RFCOMM`, `TransportMode.BLE`, `TransportConnectionState`, `Listener`, `AckListener`, `ChunkAckListener`, `getNegotiatedMtu()`, `getLastRssiDbm()`) and `ProtocolReceiverHandler` (shared receiver-side frame dispatcher for `C|`, `K|`, `T|`, and `A|` frames).
+- **`BluetoothManager.kt`:** RFCOMM `BluetoothServerSocket` / `BluetoothSocket` management on `ioExecutor`, serialized writes on `writeExecutor` with `streamWriteLock`, `StreamLineDecoder` for partial stream reads, and `sessionGeneration` tracking to isolate stale threads.
+- **`BleManager.kt`:** BLE Peripheral (`BluetoothGattServer` + `BluetoothLeAdvertiser` with service UUID in primary packet and name in scan response) and Central (`BluetoothLeScanner` + `connectGatt(..., TRANSPORT_LE)`), `requestMtu(512)`, `readRemoteRssi()`, API 33+ (`TIRAMISU`) vs legacy GATT overloads, `BleFramer`/`BleReassembler` (supporting 20-byte fallback at MTU 23), and `CountDownLatch`-serialized GATT writes/notifications.
+- **`TestProtocol.kt`:**
+  - Baseline 100-byte single-frame protocol (`\u0002ITANTRA:T|` and `A|`).
+  - Large-message deterministic payload generator (`100 B`, `500 B`, `1024 B`, `2048 B`), CRC32 checksum (`java.util.zip.CRC32`), chunked frame encoder/parser (`\u0002ITANTRA:C|<session>|<seq>|<msgId>|<idx>|<total>|<totalBytes>|<crc32>|<len>|<data>`), and chunked ACK (`\u0002ITANTRA:K|...|<OK|CRC_FAIL>|...`).
+  - `ChunkReassemblerEngine` supporting simultaneous in-flight `messageId`s, duplicate/out-of-order/missing chunk detection, incomplete-message expiration, reconstructed length + CRC32 verification, and receiver-side reassembly duration.
+  - `StreamLineDecoder`, `TestStatisticsCalculator`, and extended `TestLabCsvExporter`.
+- **`BatteryMonitor.kt`:** Samples `BatteryManager` (`BATTERY_PROPERTY_CAPACITY`, `BATTERY_PROPERTY_CHARGE_COUNTER`, `BATTERY_PROPERTY_CURRENT_NOW`) and `ACTION_BATTERY_CHANGED` (`EXTRA_VOLTAGE`, `EXTRA_TEMPERATURE`), returning `null` for unsupported hardware properties without fabricating values.
+- **`TestLabController.kt` & `TestLabScreen.kt`:** Executes chunked/baseline test sessions off the main thread, measures RTT and chunk TX timing with `SystemClock.elapsedRealtimeNanos()`, executes timeout-driven retries (`maxRetries`), records cumulative connection/disconnection counters, samples battery before/after each run, and exports CSV via Android's Storage Access Framework (`CreateDocument("text/csv")`).
+- **`MainActivity.kt`:** Hosts **Transceiver** and **Bluetooth Test Lab** tabs, transport selector, runtime permissions, and CSV file saving.
 
 ---
 
-## 4. Experimental Methodology
+## 4. Test Methodology
 
-- **Devices:** Two physical Android phones—Samsung Galaxy S23 (`Preksha's S23`, sender) and Samsung Galaxy A50 running Android 11 (`Paramesh's A50`, receiver).
-- **Transports Tested:** Bluetooth Classic RFCOMM and BLE GATT.
-- **Test Parameters:**
-  - Payload size: `100` bytes
-  - Messages per run: `100`
-  - Inter-message delay: `50 ms`
-  - ACK timeout: `3000 ms`
-  - Distances tested: `1 m`, `3 m`, and `5 m` (manually measured)
-- **Measurement:** For each test message, `TestLabController` recorded `SystemClock.elapsedRealtimeNanos()` immediately before transmitting the frame and computed RTT when the matching ACK arrived. Unsynchronized device wall clocks were not compared.
-- **Dataset Scope:** The recorded dataset contains **six performance runs**: **three RFCOMM runs** (1 m, 3 m, 5 m) and **three BLE runs** (1 m, 3 m, 5 m).
-- **Connection Attempts Note:** The exact number of initial connection attempts prior to each completed run was **not separately logged**.
-
----
-
-## 5. RFCOMM Performance Results
-
-| Distance | Messages | Successful ACKs | Delivery | Average RTT | Median RTT | Minimum RTT | Maximum RTT |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 1 m | 100 | 100 | 100% | 38.73 ms | 31.09 ms | 15.78 ms | 113.02 ms |
-| 3 m | 100 | 100 | 100% | 45.42 ms | 36.19 ms | 13.85 ms | 126.53 ms |
-| 5 m | 100 | 100 | 100% | 30.07 ms | 20.73 ms | 11.04 ms | 247.72 ms |
-
-*(Recorded sessions: `336fc2f5` at 1 m, `68e40798` at 3 m, and `9f28186a` at 5 m.)*
+- **Test Configuration:**
+  - **Payload sizes tested:** `100 B` (Phase 3 single-frame baseline) and `500 B`, `1024 B` (`1 KB`), `2048 B` (`2 KB`) (Phase 4 chunked protocol with CRC32).
+  - **Application chunk payload size:** `128 B` for all 500 B, 1 KB, and 2 KB runs (giving 4 chunks for 500 B, 8 chunks for 1 KB, and 16 chunks for 2 KB).
+  - **BLE negotiated MTU:** `517 B` across all recorded Phase 4 BLE runs.
+  - **Messages per run:** `100` | **Inter-message delay:** `50 ms` | **ACK timeout:** `3000 ms` | **Max retries:** `1` (Phase 4).
+  - **Distances tested:** `1 m`, `3 m`, `5 m` (manually measured). `7 m` and `10 m` were **not tested**.
+- **Timing Rules:** All RTT and duration values use `SystemClock.elapsedRealtimeNanos()` on a single device; receiver reassembly duration uses the receiver's monotonic clock (`end - start`). Unsynchronized wall clocks were never subtracted. `RTT / 2` is shown strictly as an **estimated** one-way latency.
+- **Connection Attempts vs Message Delivery:**
+  - The 6 baseline `100 B` runs did not log connection-attempt counters.
+  - Phase 4 CSVs logged cumulative app-session `connection_attempts` (`5` up to `26`) and `successful_connections` (`1` up to `15`) across the overall testing session, with `0` mid-test disconnections in every recorded run. **Connection attempts reflect cumulative link-establishment actions across the testing session and are strictly distinct from per-run message delivery** (`100/100` reconstructed and CRC32-verified messages per run).
 
 ---
 
-## 6. BLE Performance Results
+## 5. Recorded Performance Results (`100 B`, `500 B`, `1 KB`, `2 KB` at `1 m`, `3 m`, `5 m`)
 
-| Distance | Messages | Successful ACKs | Delivery | Average RTT | Median RTT | Minimum RTT | Maximum RTT |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 1 m | 100 | 100 | 100% | 63.92 ms | 65.63 ms | 42.34 ms | 92.92 ms |
-| 3 m | 100 | 100 | 100% | 65.00 ms | 60.72 ms | 38.60 ms | 100.50 ms |
-| 5 m | 100 | 100 | 100% | 65.49 ms | 61.05 ms | 46.07 ms | 111.43 ms |
+### A. Baseline 100-Byte Results (Single-Frame Protocol, 6 Runs)
 
-*(Recorded sessions: `986de850` at 1 m, `27565864` at 3 m, and `f199c916` at 5 m.)*
+| Transport | Distance | Session ID | Messages Sent / ACKed | Delivery | Avg RTT | Median RTT | Min RTT | Max RTT | Est. One-Way (`RTT/2`, estimate) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Classic RFCOMM | 1 m | `336fc2f5` | 100 / 100 | 100% | 38.73 ms | 31.09 ms | 15.78 ms | 113.02 ms | 19.36 ms |
+| Classic RFCOMM | 3 m | `68e40798` | 100 / 100 | 100% | 45.42 ms | 36.19 ms | 13.85 ms | 126.53 ms | 22.71 ms |
+| Classic RFCOMM | 5 m | `9f28186a` | 100 / 100 | 100% | 30.07 ms | 20.73 ms | 11.04 ms | 247.72 ms | 15.04 ms |
+| BLE GATT | 1 m | `986de850` | 100 / 100 | 100% | 63.92 ms | 65.63 ms | 42.34 ms | 92.92 ms | 31.96 ms |
+| BLE GATT | 3 m | `27565864` | 100 / 100 | 100% | 65.00 ms | 60.72 ms | 38.60 ms | 100.50 ms | 32.50 ms |
+| BLE GATT | 5 m | `f199c916` | 100 / 100 | 100% | 65.49 ms | 61.05 ms | 46.07 ms | 111.43 ms | 32.75 ms |
 
----
+### B. Chunked 500-Byte, 1-KB (1024 B), and 2-KB (2048 B) Results (`chunk_payload_size = 128 B`, Primary 18 Runs)
 
-## 7. Connection Reliability
+| Transport | Payload | Distance | Session ID | MTU / RSSI | Reconstructed / Sent | Retries | Avg RTT | Median RTT | Min RTT | Max RTT | Total Duration | Avg TX / Reassembly |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| RFCOMM | 500 B | 1 m | `6bf920af` | N/A / N/A | 100 / 100 (100%) | 0 | 44.49 ms | 39.49 ms | 19.81 ms | 136.53 ms | 1,749 ms | 0.32 ms / 5.99 ms |
+| BLE | 500 B | 1 m | `5bb09f6e` | 517 / -76 dBm | 100 / 100 (100%) | 0 | 244.83 ms | 240.66 ms | 232.75 ms | 299.75 ms | 25,677 ms | 243.59 ms / 182.30 ms |
+| RFCOMM | 500 B | 3 m | `1c400050` | N/A / N/A | 100 / 100 (100%) | 0 | 46.91 ms | 42.33 ms | 16.44 ms | 154.71 ms | 1,817 ms | 0.31 ms / 6.92 ms |
+| BLE | 500 B | 3 m | `b103cdb1` | 517 / -85 dBm | 100 / 100 (100%) | 0 | 254.56 ms | 244.89 ms | 233.02 ms | 427.02 ms | 27,657 ms | 251.98 ms / 188.99 ms |
+| RFCOMM | 500 B | 5 m | `52a3c2cf` | N/A / N/A | 100 / 100 (100%) | 0 | 54.46 ms | 42.93 ms | 20.00 ms | 238.72 ms | 1,360 ms | 0.30 ms / 6.60 ms |
+| BLE | 500 B | 5 m | `71f7dc32` | 517 / -88 dBm | 100 / 100 (100%) | 0 | 258.67 ms | 247.57 ms | 231.98 ms | 453.86 ms | 27,252 ms | 255.34 ms / 192.56 ms |
+| RFCOMM | 1024 B | 1 m | `14977234` | N/A / N/A | 100 / 100 (100%) | 0 | 63.81 ms | 53.62 ms | 29.73 ms | 196.35 ms | 1,997 ms | 0.41 ms / 11.42 ms |
+| BLE | 1024 B | 1 m | `fba3c59b` | 517 / -72 dBm | 100 / 100 (100%) | 0 | 484.16 ms | 478.83 ms | 459.05 ms | 544.21 ms | 49,362 ms | 479.69 ms / 424.45 ms |
+| RFCOMM | 1024 B | 3 m | `955f94ce` | N/A / N/A | 100 / 100 (100%) | 0 | 79.02 ms | 72.27 ms | 41.68 ms | 240.99 ms | 1,873 ms | 0.46 ms / 10.88 ms |
+| BLE | 1024 B | 3 m | `c8c21f96` | 517 / -85 dBm | 100 / 100 (100%) | 0 | 505.23 ms | 496.39 ms | 461.11 ms | 780.53 ms | 51,439 ms | 499.85 ms / 440.81 ms |
+| RFCOMM | 1024 B | 5 m | `d45729be` | N/A / N/A | 100 / 100 (100%) | 0 | 99.45 ms | 83.38 ms | 33.88 ms | 229.82 ms | 2,127 ms | 0.42 ms / 14.54 ms |
+| BLE | 1024 B | 5 m | `9c299ec9` | 517 / -88 dBm | 100 / 100 (100%) | 0 | 508.23 ms | 502.42 ms | 465.73 ms | 705.44 ms | 51,951 ms | 503.64 ms / 444.09 ms |
+| RFCOMM | 2048 B | 1 m | `52006603` | N/A / N/A | 100 / 100 (100%) | 0 | 344.01 ms | 318.14 ms | 176.18 ms | 553.45 ms | 2,952 ms | 0.66 ms / 19.49 ms |
+| BLE | 2048 B | 1 m | `6a133ade` | 517 / -71 dBm | 100 / 100 (100%) | 0 | 969.08 ms | 961.58 ms | 949.11 ms | 1021.62 ms | 98,150 ms | 963.99 ms / 908.37 ms |
+| RFCOMM | 2048 B | 3 m | `94e9cbd4` | N/A / N/A | 100 / 100 (100%) | 0 | 164.73 ms | 133.58 ms | 77.91 ms | 305.03 ms | 2,803 ms | 0.63 ms / 19.99 ms |
+| BLE | 2048 B | 3 m | `79109c68` | 517 / -85 dBm | 100 / 100 (100%) | 0 | 984.05 ms | 978.88 ms | 939.56 ms | 1133.34 ms | 99,840 ms | 978.71 ms / 922.38 ms |
+| RFCOMM | 2048 B | 5 m | `0fdd3478` | N/A / N/A | 100 / 100 (100%) | 0 | 251.03 ms | 237.71 ms | 186.71 ms | 458.14 ms | 3,052 ms | 0.76 ms / 22.11 ms |
+| BLE | 2048 B | 5 m | `7ff91dc3` | 517 / -88 dBm | 100 / 100 (100%) | 0 | 1135.93 ms | 1085.72 ms | 956.45 ms | 1926.74 ms | 114,371 ms | 1124.28 ms / 1060.71 ms |
 
-- Both **Classic RFCOMM** and **BLE GATT** successfully established physical wireless links between the Samsung Galaxy S23 and Samsung Galaxy A50.
-- Bidirectional (two-way) normal text messaging was verified over both RFCOMM and BLE, alongside disconnect and reconnect flows.
-- All six recorded Test Lab runs completed with **100/100** acknowledged messages:
-  - **Total messages tested:** 600
-  - **Total acknowledged messages:** 600
-  - **Recorded performance-run success:** 6/6 completed performance runs *(Note: 6/6 refers strictly to the six completed 100-message test runs, not initial connection-attempt counts, which were not separately logged.)*
-- Successful ACK delivery is the measured application-layer reliability metric under these controlled test conditions; it is not a guarantee of zero packet loss under every possible radio environment or longer burst configuration.
+### C. Additional / Repeat Runs Recorded in `results/` (4 Runs)
 
----
+| Transport | Payload | Distance | Session ID | CSV File | Reconstructed | Retries | Avg RTT | Median RTT | Min / Max RTT | Total Duration | Notes |
+| :--- | :---: | :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| RFCOMM | 500 B | 1 m | `39df2be6` | `rfcomm_500b_1m_repeat_39df2be6.csv` | 100 / 100 | 0 | 42.63 ms | 35.57 ms | 17.05 / 108.42 ms | 2,123 ms | Exported at `distance_m=1.0` before 3 m update |
+| RFCOMM | 2048 B | 1 m | `4544efa0` | `rfcomm_2048b_1m_retries_4544efa0.csv` | 100 / 100 | **23** | 1635.96 ms | 1759.21 ms | 84.25 / 3940.60 ms | 13,073 ms | Experienced 23 retransmissions; all 100 recovered |
+| RFCOMM | 2048 B | 5 m | `eedcd91f` | `rfcomm_2048b_5m_repeat_eedcd91f.csv` | 100 / 100 | 0 | 1790.45 ms | 1811.79 ms | 834.47 / 2291.16 ms | 8,427 ms | Higher-latency repeat RFCOMM 2 KB run at 5 m |
+| BLE | 2048 B | 5 m | `ac1cf650` | `ble_2048b_5m_repeat_ac1cf650.csv` | 100 / 100 | **3** | 1260.89 ms | 1144.68 ms | 1.37 / 3232.08 ms | 139,821 ms | RSSI `-96 dBm`; 3 retransmissions recovered 100/100 |
 
-## 8. Delivery Time and Performance Comparison
-
-### Combined Comparison Table
-
-| Distance | RFCOMM Avg RTT | BLE Avg RTT | RFCOMM Median RTT | BLE Median RTT | RFCOMM Min / Max RTT | BLE Min / Max RTT | RFCOMM Est. One-Way (`RTT/2`, estimate) | BLE Est. One-Way (`RTT/2`, estimate) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 1 m | 38.73 ms | 63.92 ms | 31.09 ms | 65.63 ms | 15.78 / 113.02 ms | 42.34 / 92.92 ms | 19.37 ms | 31.96 ms |
-| 3 m | 45.42 ms | 65.00 ms | 36.19 ms | 60.72 ms | 13.85 / 126.53 ms | 38.60 / 100.50 ms | 22.71 ms | 32.50 ms |
-| 5 m | 30.07 ms | 65.49 ms | 20.73 ms | 61.05 ms | 11.04 / 247.72 ms | 46.07 / 111.43 ms | 15.04 ms | 32.75 ms |
-| **Mean Across 3 Distances** | **38.07 ms** | **64.80 ms** | — | — | — | — | **19.04 ms** | **32.40 ms** |
-
-*(CSV per-run estimates report `round(avg_rtt_ms / 2)`: 19.36 ms, 22.71 ms, 15.04 ms for RFCOMM; 31.96 ms, 32.50 ms, 32.75 ms for BLE. Note that `RTT / 2` is strictly an **estimate** assuming symmetric forward and reverse link delays. All direct latency measurements in this prototype are **round-trip time (RTT)** measured on the sender's monotonic clock.)*
-
-### Findings
-- **RFCOMM Mean Average RTT:** `(38.73 + 45.42 + 30.07) / 3 ≈ 38.07 ms`
-- **BLE Mean Average RTT:** `(63.92 + 65.00 + 65.49) / 3 ≈ 64.80 ms`
-- **Classic RFCOMM achieved lower average and median RTT** at every tested distance (roughly 26.73 ms lower mean RTT overall). RFCOMM streams directly over BR/EDR L2CAP/RFCOMM once connected, avoiding BLE ATT Write Request / Response + GATT Notification scheduling across fixed BLE connection intervals.
-- **BLE exhibited tighter tail bounds and consistent averages across distances** (`63.92 ms` → `65.00 ms` → `65.49 ms`, max RTT `92.92–111.43 ms`), whereas RFCOMM showed lower typical latency (minimums `11.04–15.78 ms`) alongside occasional larger tail spikes (up to `247.72 ms` at 5 m).
-
----
-
-## 9. Communication Range
-
-- Both Classic RFCOMM and BLE successfully completed 100-message acknowledged runs at **1 m**, **3 m**, and **5 m**.
-- The demonstrated reliable communication range in these experiments is **at least 5 metres** for both transports.
-- The **maximum possible communication range was not established**; 5 metres is simply the farthest distance tested in this dataset.
+*(Note: All 28 recorded CSVs reported `missing_chunks = 0`, `duplicate_chunks = 0`, `out_of_order_chunks = 0`, `timeout_count = 0`, `checksum_failures = 0`, and `disconnections_during_test = 0`.)*
 
 ---
 
-## 10. Issues and Limitations
+## 6. Delivery Time, Range & Chunk Reliability Analysis
 
-1. **Android 11 BLE Location Requirement:** BLE scanning on the Android 11 Galaxy A50 failed to discover peers until `ACCESS_FINE_LOCATION` was granted and the device Location toggle was enabled.
-2. **OS-Split Bluetooth Permissions:** Android 11 and below (`BLUETOOTH`, `BLUETOOTH_ADMIN`, `ACCESS_FINE_LOCATION`) vs Android 12+ (`BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE`) required version-branched manifest and runtime permission handling.
-3. **Higher BLE Protocol Complexity:** BLE required a custom GATT service, CCCD subscription handshake, MTU negotiation, packet chunking/reassembly, serialized callback waiting (`CountDownLatch`), and API 33+ vs legacy GATT overloads.
-4. **Per-Message RTT Variance:** Individual message RTT varied within each run; notably, the 5 m RFCOMM run recorded a maximum RTT spike of `247.72 ms` despite a `20.73 ms` median RTT.
-5. **Limited Device Diversity:** Only two phone models (Samsung Galaxy S23 and Samsung Galaxy A50) were tested.
-6. **Single Run Per Condition:** Only one recorded 100-message run per transport at each of the three distances (`1 m`, `3 m`, `5 m`) is available in the dataset.
-7. **Untested Range & Interference Limits:** Maximum range beyond 5 m and behaviour in crowded 2.4 GHz radio environments remain untested.
-8. **Missing Connection-Attempt Telemetry:** Exact counts of initial connection attempts before each successful session were not logged separately.
+- **Chunk & Message Delivery:** Across all 28 recorded CSV runs (**2,800 messages** total), every run finished with **100/100** CRC32-verified messages. Retransmission recovery was observed in two stressed 2 KB runs: `4544efa0` (RFCOMM, 23 retransmissions) and `ac1cf650` (BLE at `-96 dBm`, 3 retransmissions).
+- **RTT & Throughput Scaling:**
+  - **RFCOMM** completed primary 500 B–2 KB runs in **1.36–3.05 s** (`avg_tx_time_per_message_ms = 0.30–0.76 ms`), keeping mean RTT under **100 ms** up to 1 KB and **164.73–344.01 ms** at 2 KB (except repeat/retried 2 KB runs `4544efa0` / `eedcd91f` at `1635.96–1790.45 ms`).
+  - **BLE** serialized every chunk (`4`, `8`, `16` chunks per message) on `onCharacteristicWrite` / `onNotificationSent` callbacks, yielding predictable linear scaling with payload size: ~**245–259 ms** at 500 B (`~26–28 s`), ~**484–508 ms** at 1 KB (`~49–52 s`), and ~**969–1136 ms** at 2 KB (`~98–114 s`).
+- **Range & RSSI:** Both transports operated cleanly at **1 m, 3 m, and 5 m**, establishing a demonstrated range of **at least 5 metres**. BLE RSSI attenuated cleanly with distance (`-71` to `-76 dBm` at 1 m → `-85 dBm` at 3 m → `-88` to `-96 dBm` at 5 m). **7 m and 10 m were not tested**, so maximum range was not determined.
 
 ---
 
-## 11. Conclusion
+## 7. Observational Battery Readings & Limitations
 
-Both Bluetooth Classic RFCOMM and BLE GATT are viable offline transports for the iTantra Android prototype, achieving **100% ACK delivery across all 600 test messages (6/6 runs)** up to at least **5 metres** between a Samsung Galaxy S23 and a Samsung Galaxy A50.
+Battery readings were sampled on the **Samsung Galaxy S23 (sender)** via `BatteryMonitor.kt` for all 22 Phase 4 runs (`500 B`, `1 KB`, `2 KB`). *(100 B baseline runs predated battery logging, and Galaxy A50 receiver battery was not logged in sender CSVs.)*
 
-- **Classic RFCOMM** is well suited as the primary high-responsiveness transport for interactive text and larger payloads due to its lower mean RTT (`38.07 ms` vs `64.80 ms`), simpler stream model, and zero ATT packetization overhead.
-- **BLE GATT** provides a modern low-energy alternative with consistent latency across 1–5 m (`63.92–65.49 ms` average RTT) and broad compatibility with future low-power accessories or beacon discovery, at the cost of higher protocol complexity and connection-interval RTT overhead.
+| Transport & Workload | Battery Level Before → After | Charge Counter Before → After (µAh) | Observed Charge Delta (µAh) | Current Before → After (µA) | Run Duration |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| RFCOMM 500 B (1 m / 3 m / 5 m) | 88→88% / 84→84% / 82→82% | Unchanged in each run | 0 | -193→-619 / -835→-911 / -181→-1012 | 1.36–1.82 s |
+| RFCOMM 1024 B (1 m / 3 m / 5 m) | 87→87% / 84→84% / 82→82% | Unchanged in each run | 0 | -175→-321 / -91→-662 / -295→-735 | 1.87–2.13 s |
+| RFCOMM 2048 B (1 m / 3 m / 5 m) | 86→86% / 84→84% / 82→82% | Unchanged in each run | 0 | -269→-333 / -183→-267 / -277→-670 | 2.80–3.05 s |
+| BLE 500 B (1 m / 3 m / 5 m) | 88→87% / 84→84% / 82→82% | 3260400→3260400 / -3705 / -3705 | 0 to -3,705 | -175→-127 / -172→-226 / -157→-145 | 25.68–27.66 s |
+| BLE 1024 B (1 m / 3 m / 5 m) | 87→87% / 84→84% / 82→81% | -3705 / 0 / -3705 | 0 to -3,705 | -333→-199 / -178→-234 / -272→-129 | 49.36–51.95 s |
+| BLE 2048 B (1 m / 3 m / 5 m) | 86→85% / 84→83% / 81→81% | -11115 / -7410 / -7410 | -7,410 to -11,115 | -193→-211 / -249→-137 / -206→-86 | 98.15–114.37 s |
+
+**Important Observational Disclaimer:**
+- These battery readings are **strictly observational** and are **not a controlled proof of energy efficiency** between RFCOMM and BLE.
+- **Why:** (1) BLE chunked runs lasted **25.7–139.8 s** (keeping screen and CPU awake far longer) vs RFCOMM's **1.4–13.1 s**; (2) Android `BATTERY_PROPERTY_CHARGE_COUNTER` on the S23 updates in **~3,705 µAh** discrete hardware steps and `BATTERY_PROPERTY_CAPACITY` in `1%` steps; (3) `CURRENT_NOW` captures total phone draw (display, SoC, background services), not isolated Bluetooth radio current.
 
 ---
 
-## 12. Future Improvements
+## 8. Issues Encountered & Resolutions
 
-1. Conduct repeated performance runs per distance (e.g., 5–10 runs per condition) to quantify run-to-run variance and confidence intervals.
-2. Test communication distances beyond 5 m (10 m, 15 m, 20 m+, line-of-sight and obstructed/non-line-of-sight).
-3. Test across additional Android OEMs and OS versions (Android 8–16+).
-4. Evaluate throughput, packet loss, and RTT under heavy 2.4 GHz Wi-Fi/Bluetooth interference.
-5. Profile battery and radio power consumption comparing Classic RFCOMM vs BLE during idle listening and continuous transmission.
-6. Add stress tests for rapid BLE reconnection cycles, background/foreground service operation, and larger payload sizes.
+1. **Android 11 BLE Scan Returned Zero Devices:** Galaxy A50 (API 30) requires `ACCESS_FINE_LOCATION` and the system Location toggle ON for `BluetoothLeScanner`. **Resolution:** Declared `ACCESS_FINE_LOCATION` (`maxSdkVersion="30"`), requested it at runtime below API 31, and added a UI warning when Location is disabled.
+2. **Android 13+ Deprecated GATT APIs:** Galaxy S23 uses API 33+ non-deprecated GATT byte-array overloads while Galaxy A50 uses legacy overloads. **Resolution:** Branched `writeCharacteristic`, `writeDescriptor`, `notifyCharacteristicChanged`, and `onCharacteristicChanged` on `Build.VERSION_CODES.TIRAMISU`.
+3. **BLE 31-Byte Advertising Limit:** Including both a 128-bit Service UUID and device name in primary `AdvertiseData` exceeds 31 bytes. **Resolution:** Put `BLE_SERVICE_UUID` in the primary advertisement packet and device name in `scanResponse`.
+4. **BLE Default MTU & Serialized Writes:** BLE drops concurrent writes without callback gating and defaults to 23-byte MTU. **Resolution:** Implemented `requestMtu(512)`, `BleFramer`/`BleReassembler` 20-byte fallback chunking, and `CountDownLatch` sequencing on `onCharacteristicWrite`/`onNotificationSent`.
+5. **Large-Message Verification & Retransmission Timing:** At weak BLE RSSI (`-96 dBm` in `ac1cf650`) and heavy 2 KB RFCOMM bursts (`4544efa0`), packet timeouts occurred. **Resolution:** Application-level `C|` chunking + CRC32 validation + `maxRetries` retransmission recovered `100/100` messages cleanly (note: in `ac1cf650`, a delayed ACK arriving right after retry attempt 2 reset `lastAttemptSentNanoTime` produced `min_rtt_ms = 1.37 ms`).
+6. **CSV Re-Export After Switching Transport Chip:** Exporting CSV after switching the UI chip to BLE without running a new test (`ble .csv` on host) combined the previous RFCOMM session with BLE's `517` MTU readout; that duplicate export was excluded from `results/`.
+
+---
+
+## 9. Build & Unit Test Verification
+
+Verified cleanly in the SHA-256 clone via:
+```bat
+gradlew.bat clean :app:assembleDebug :app:testDebugUnitTest --console=plain
+```
+- **Result:** `BUILD SUCCESSFUL in 3m 24s` (`43 actionable tasks: 43 executed`).
+- **Unit Tests:** **20 passed, 0 failed, 0 skipped**:
+  - `BleFramingUnitTest`: 5 passed
+  - `ChunkProtocolUnitTest`: 8 passed
+  - `TestLabUnitTest`: 6 passed
+  - `ExampleUnitTest`: 1 passed

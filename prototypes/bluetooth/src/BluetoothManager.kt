@@ -11,10 +11,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
-import java.io.BufferedReader
 import java.io.IOException
-import java.io.InputStreamReader
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -61,12 +60,40 @@ class BluetoothManager(context: Context) : BluetoothTransport {
     @Volatile
     private var ackListener: BluetoothTransport.AckListener? = null
 
+    @Volatile
+    private var chunkAckListener: BluetoothTransport.ChunkAckListener? = null
+
+    private val protocolReceiver = ProtocolReceiverHandler(
+        nanoTimeProvider = SystemClock::elapsedRealtimeNanos,
+        dispatchWriteLine = { line ->
+            val gen = synchronized(sessionLock) { sessionGeneration }
+            writeExecutor.execute {
+                val stream = synchronized(sessionLock) {
+                    if (gen == sessionGeneration) outputStream else null
+                } ?: return@execute
+                try {
+                    writeLineToStream(stream, line)
+                } catch (_: IOException) {
+                    if (isSessionActive(gen)) {
+                        handleWriteFailure(gen)
+                    }
+                }
+            }
+        },
+        legacyAckListenerProvider = { ackListener },
+        chunkAckListenerProvider = { chunkAckListener }
+    )
+
     override fun setListener(listener: BluetoothTransport.Listener?) {
         this.listener = listener
     }
 
     override fun setAckListener(listener: BluetoothTransport.AckListener?) {
         this.ackListener = listener
+    }
+
+    override fun setChunkAckListener(listener: BluetoothTransport.ChunkAckListener?) {
+        this.chunkAckListener = listener
     }
 
     @SuppressLint("MissingPermission")
@@ -82,6 +109,10 @@ class BluetoothManager(context: Context) : BluetoothTransport {
     override fun getConnectedPeerName(): String? = synchronized(sessionLock) { connectedPeerName }
 
     override fun getConnectionState(): TransportConnectionState = synchronized(sessionLock) { currentState }
+
+    override fun getNegotiatedMtu(): Int? = null
+
+    override fun getLastRssiDbm(): Int? = null
 
     override fun isSupported(): Boolean = isBluetoothSupported()
 
@@ -433,57 +464,25 @@ class BluetoothManager(context: Context) : BluetoothTransport {
     }
 
     /**
-     * Reads UTF-8 newline-delimited messages until EOF or socket error.
+     * Reads UTF-8 newline-delimited messages across partial reads and coalesced frames.
      * Returns true if the stream reached EOF cleanly, false if it terminated with IOException.
      */
     private fun readLoop(socket: BluetoothSocket, generation: Long): Boolean {
+        protocolReceiver.clear()
         return try {
-            val reader = BufferedReader(
-                InputStreamReader(socket.inputStream, StandardCharsets.UTF_8)
-            )
-            while (isSessionActive(generation)) {
-                val line = reader.readLine() ?: return true
-                if (line.isEmpty()) continue
-
+            val decoder = StreamLineDecoder(socket.inputStream)
+            decoder.readLines { line ->
+                if (!isSessionActive(generation)) return@readLines
                 if (TestProtocol.isProtocolFrame(line)) {
-                    handleProtocolFrame(line, generation)
+                    protocolReceiver.handleProtocolLine(line)
                 } else {
                     onMain { listener?.onMessageReceived(line) }
                 }
             }
-            true
         } catch (_: IOException) {
             false
-        }
-    }
-
-    private fun handleProtocolFrame(line: String, generation: Long) {
-        val testMsg = TestProtocol.parseTestMessage(line)
-        if (testMsg != null) {
-            val ackLine = TestProtocol.encodeAck(
-                sessionId = testMsg.sessionId,
-                sequenceNumber = testMsg.sequenceNumber,
-                messageId = testMsg.messageId
-            )
-            writeExecutor.execute {
-                val stream = synchronized(sessionLock) {
-                    if (generation == sessionGeneration) outputStream else null
-                } ?: return@execute
-                try {
-                    writeLineToStream(stream, ackLine)
-                } catch (_: IOException) {
-                    if (isSessionActive(generation)) {
-                        handleWriteFailure(generation)
-                    }
-                }
-            }
-            return
-        }
-
-        val ack = TestProtocol.parseAck(line)
-        if (ack != null) {
-            // Invoke directly on reader thread so RTT excludes main-thread Handler jitter.
-            ackListener?.onAckReceived(ack)
+        } finally {
+            protocolReceiver.clear()
         }
     }
 

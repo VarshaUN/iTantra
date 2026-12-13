@@ -50,6 +50,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.itantra.transceiver.ui.theme.ITantraTheme
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.Executors
 
 private enum class PendingBluetoothAction {
@@ -101,6 +105,7 @@ fun BluetoothScreen() {
 
     val rfcommManager = remember { BluetoothManager(context) }
     val bleManager = remember { BleManager(context) }
+    val batteryMonitor = remember { BatteryMonitor(context) }
 
     var transportMode by rememberSaveable { mutableStateOf(TransportMode.RFCOMM) }
     val activeTransport: BluetoothTransport =
@@ -108,9 +113,10 @@ fun BluetoothScreen() {
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var testLabSnapshot by remember { mutableStateOf(TestLabSnapshot()) }
+    var currentBattery by remember { mutableStateOf(batteryMonitor.sample()) }
     var exportFeedback by remember { mutableStateOf<String?>(null) }
 
-    val testLabController = remember(rfcommManager, bleManager) {
+    val testLabController = remember(rfcommManager, bleManager, batteryMonitor) {
         TestLabController(
             transport = object : TestLabController.Transport {
                 override fun getTransportMode(): TransportMode = transportMode
@@ -130,6 +136,16 @@ fun BluetoothScreen() {
                     return current.getConnectedPeerName() ?: "Unknown"
                 }
 
+                override fun getNegotiatedMtu(): Int? {
+                    val current = if (transportMode == TransportMode.RFCOMM) rfcommManager else bleManager
+                    return current.getNegotiatedMtu()
+                }
+
+                override fun getLastRssiDbm(): Int? {
+                    val current = if (transportMode == TransportMode.RFCOMM) rfcommManager else bleManager
+                    return current.getLastRssiDbm()
+                }
+
                 override fun sendProtocolLineSync(wireLine: String): Boolean {
                     val current = if (transportMode == TransportMode.RFCOMM) rfcommManager else bleManager
                     return current.sendProtocolLineSync(wireLine)
@@ -137,7 +153,22 @@ fun BluetoothScreen() {
             },
             nanoTimeProvider = SystemClock::elapsedRealtimeNanos,
             dispatchToUi = { block -> mainHandler.post(block) },
-            onSnapshotChanged = { snapshot -> testLabSnapshot = snapshot }
+            onSnapshotChanged = { snapshot ->
+                testLabSnapshot = snapshot
+                snapshot.batteryAfter?.let { currentBattery = it }
+                    ?: snapshot.batteryBefore?.let { currentBattery = it }
+            },
+            batterySampler = { batteryMonitor.sample() },
+            deviceInfoProvider = {
+                val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                val androidVer = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+                Pair(model, androidVer)
+            },
+            timestampProvider = {
+                val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+                fmt.timeZone = TimeZone.getTimeZone("UTC")
+                fmt.format(Date())
+            }
         )
     }
 
@@ -274,6 +305,7 @@ fun BluetoothScreen() {
                         status = "Select a paired device first"
                     } else {
                         lastRfcommDevice = device
+                        testLabController.recordConnectionAttempt()
                         rfcommManager.connectToDevice(device)
                     }
                 } else {
@@ -282,6 +314,7 @@ fun BluetoothScreen() {
                         status = "Scan and select a BLE device first"
                     } else {
                         lastBleDevice = device
+                        testLabController.recordConnectionAttempt()
                         bleManager.connectToDevice(device)
                     }
                 }
@@ -382,11 +415,17 @@ fun BluetoothScreen() {
         current.setAckListener { ack ->
             testLabController.onAckReceived(ack)
         }
+        current.setChunkAckListener { ack ->
+            testLabController.onChunkAckReceived(ack)
+        }
         current.setListener(object : BluetoothTransport.Listener {
             override fun onStateChanged(state: TransportConnectionState, statusMessage: String) {
+                val previous = connectionState
                 connectionState = state
                 status = statusMessage
-                if (state != TransportConnectionState.CONNECTED) {
+                if (state == TransportConnectionState.CONNECTED && previous != TransportConnectionState.CONNECTED) {
+                    testLabController.recordSuccessfulConnection()
+                } else if (state != TransportConnectionState.CONNECTED) {
                     testLabController.onConnectionLost()
                 }
             }
@@ -406,6 +445,7 @@ fun BluetoothScreen() {
 
         onDispose {
             current.setAckListener(null)
+            current.setChunkAckListener(null)
             current.setListener(null)
         }
     }
@@ -420,6 +460,7 @@ fun BluetoothScreen() {
     }
 
     LaunchedEffect(Unit) {
+        currentBattery = batteryMonitor.sample()
         if (hasPermissionsFor(transportMode)) {
             if (transportMode == TransportMode.RFCOMM) {
                 refreshPairedDevices()
@@ -454,7 +495,10 @@ fun BluetoothScreen() {
                 )
                 Tab(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
+                    onClick = {
+                        currentBattery = batteryMonitor.sample()
+                        selectedTab = 1
+                    },
                     text = { Text("Bluetooth Test Lab") }
                 )
             }
@@ -611,7 +655,10 @@ fun BluetoothScreen() {
                                     val isSelected = selectedBleDevice?.address == item.address
                                     val label = "${item.name} (${item.rssi} dBm)"
                                     Button(
-                                        onClick = { selectedBleDevice = item.device },
+                                        onClick = {
+                                            selectedBleDevice = item.device
+                                            bleManager.setDiscoveredRssi(item.rssi)
+                                        },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 2.dp)
@@ -723,10 +770,17 @@ fun BluetoothScreen() {
                     transportMode = transportMode,
                     isConnected = connectionState == TransportConnectionState.CONNECTED,
                     connectionStatus = status,
+                    negotiatedMtu = activeTransport.getNegotiatedMtu(),
+                    rssiDbm = activeTransport.getLastRssiDbm(),
+                    currentBattery = currentBattery,
                     snapshot = testLabSnapshot,
                     exportFeedback = exportFeedback,
+                    onSelectTransport = { switchTransportMode(it) },
+                    onRefreshBattery = { currentBattery = batteryMonitor.sample() },
+                    onUpdateMaxVerifiedDistance = { testLabController.updateMaxVerifiedDistance(it) },
                     onStartTest = { config ->
                         exportFeedback = null
+                        currentBattery = batteryMonitor.sample()
                         testLabController.startTest(config)
                     },
                     onStopTest = { testLabController.stopTest() },
@@ -738,7 +792,7 @@ fun BluetoothScreen() {
                         val sessionTag = testLabSnapshot.sessionId.ifBlank { "session" }
                         val modeTag = testLabSnapshot.transportMode.name.lowercase()
                         createCsvLauncher.launch(
-                            "itantra_${modeTag}_${sessionTag}_${System.currentTimeMillis()}.csv"
+                            "itantra_${modeTag}_${testLabSnapshot.configuredSizeBytes}b_${sessionTag}_${System.currentTimeMillis()}.csv"
                         )
                     }
                 )

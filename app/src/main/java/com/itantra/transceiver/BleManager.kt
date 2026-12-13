@@ -29,6 +29,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import java.io.ByteArrayOutputStream
@@ -171,6 +172,7 @@ class BleManager(context: Context) : BluetoothTransport {
     private var currentState: TransportConnectionState = TransportConnectionState.DISCONNECTED
     private var connectedPeerName: String? = null
     private var negotiatedMtu: Int = BleFramer.DEFAULT_MTU
+    private var lastRssiDbm: Int? = null
 
     // Client state
     private var activeGatt: BluetoothGatt? = null
@@ -205,12 +207,33 @@ class BleManager(context: Context) : BluetoothTransport {
     @Volatile
     private var ackListener: BluetoothTransport.AckListener? = null
 
+    @Volatile
+    private var chunkAckListener: BluetoothTransport.ChunkAckListener? = null
+
+    private val protocolReceiver = ProtocolReceiverHandler(
+        nanoTimeProvider = SystemClock::elapsedRealtimeNanos,
+        dispatchWriteLine = { line ->
+            val gen = synchronized(sessionLock) { sessionGeneration }
+            writeExecutor.execute {
+                if (isSessionActive(gen)) {
+                    sendFramedLineInternal(line)
+                }
+            }
+        },
+        legacyAckListenerProvider = { ackListener },
+        chunkAckListenerProvider = { chunkAckListener }
+    )
+
     override fun setListener(listener: BluetoothTransport.Listener?) {
         this.listener = listener
     }
 
     override fun setAckListener(listener: BluetoothTransport.AckListener?) {
         this.ackListener = listener
+    }
+
+    override fun setChunkAckListener(listener: BluetoothTransport.ChunkAckListener?) {
+        this.chunkAckListener = listener
     }
 
     override fun isSupported(): Boolean {
@@ -296,7 +319,17 @@ class BleManager(context: Context) : BluetoothTransport {
     override fun getConnectionState(): TransportConnectionState =
         synchronized(sessionLock) { currentState }
 
-    fun getNegotiatedMtu(): Int = synchronized(sessionLock) { negotiatedMtu }
+    override fun getNegotiatedMtu(): Int? = synchronized(sessionLock) {
+        if (currentState == TransportConnectionState.CONNECTED) negotiatedMtu else null
+    }
+
+    override fun getLastRssiDbm(): Int? = synchronized(sessionLock) { lastRssiDbm }
+
+    fun setDiscoveredRssi(rssi: Int) {
+        synchronized(sessionLock) {
+            lastRssiDbm = rssi
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun getDeviceLabel(device: BluetoothDevice): String {
@@ -942,6 +975,10 @@ class BleManager(context: Context) : BluetoothTransport {
                             connectedPeerName = deviceName
                             mtuNow = negotiatedMtu
                         }
+                        try {
+                            gatt.readRemoteRssi()
+                        } catch (_: SecurityException) {
+                        }
                         updateState(
                             generation,
                             TransportConnectionState.CONNECTED,
@@ -950,6 +987,14 @@ class BleManager(context: Context) : BluetoothTransport {
                     } else {
                         notifyError("BLE CCCD subscription failed (status $status)")
                         disconnect("Disconnected")
+                    }
+                }
+            }
+
+            override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+                if (status == BluetoothGatt.GATT_SUCCESS && isSessionActive(generation)) {
+                    synchronized(sessionLock) {
+                        lastRssiDbm = rssi
                     }
                 }
             }
@@ -1157,24 +1202,7 @@ class BleManager(context: Context) : BluetoothTransport {
         for (line in lines) {
             if (!isSessionActive(generation)) return
             if (TestProtocol.isProtocolFrame(line)) {
-                val testMsg = TestProtocol.parseTestMessage(line)
-                if (testMsg != null) {
-                    val ackLine = TestProtocol.encodeAck(
-                        sessionId = testMsg.sessionId,
-                        sequenceNumber = testMsg.sequenceNumber,
-                        messageId = testMsg.messageId
-                    )
-                    writeExecutor.execute {
-                        if (isSessionActive(generation)) {
-                            sendFramedLineInternal(ackLine)
-                        }
-                    }
-                    continue
-                }
-                val ack = TestProtocol.parseAck(line)
-                if (ack != null) {
-                    ackListener?.onAckReceived(ack)
-                }
+                protocolReceiver.handleProtocolLine(line)
             } else {
                 onMain { listener?.onMessageReceived(line) }
             }
@@ -1230,6 +1258,7 @@ class BleManager(context: Context) : BluetoothTransport {
         failPendingOperationSignal()
         performCleanup(cleanup)
         reassembler.clear()
+        protocolReceiver.clear()
         return synchronized(sessionLock) {
             activeRole = newRole
             negotiatedMtu = BleFramer.DEFAULT_MTU
@@ -1244,6 +1273,7 @@ class BleManager(context: Context) : BluetoothTransport {
             currentState = TransportConnectionState.DISCONNECTED
             connectedPeerName = null
             negotiatedMtu = BleFramer.DEFAULT_MTU
+            lastRssiDbm = null
             subscribedClientDevice = null
             notificationsSubscribed = false
             clientRxChar = null
@@ -1275,6 +1305,7 @@ class BleManager(context: Context) : BluetoothTransport {
         closeGattQuietly(resources.gatt)
         closeServerQuietly(resources.server)
         reassembler.clear()
+        protocolReceiver.clear()
     }
 
     @SuppressLint("MissingPermission")
