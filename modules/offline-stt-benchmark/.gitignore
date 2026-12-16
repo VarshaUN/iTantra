@@ -1,0 +1,29 @@
+# Android / Gradle build & local artifacts
+android-app/.gradle/
+android-app/**/build/
+android-app/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+.cxx/
+
+# Large native/model binaries (download via scripts/download_models.py or SETUP_AND_USAGE.md)
+models/
+*.onnx
+*.onnx.data
+*.weights
+*.part
+*.aar
+
+# Python environments & caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# IDE / OS temporary files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
