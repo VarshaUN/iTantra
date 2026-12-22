@@ -1,0 +1,118 @@
+session_id,local_device,remote_device,configured_size_bytes,actual_size_bytes,distance_m,delay_ms,sequence_number,message_id,send_status,ack_status,rtt_ms
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,1,336fc2f5-1,SENT,ACKED,33.77
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,2,336fc2f5-2,SENT,ACKED,18.43
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,3,336fc2f5-3,SENT,ACKED,20.12
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,4,336fc2f5-4,SENT,ACKED,21.73
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,5,336fc2f5-5,SENT,ACKED,21.87
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,6,336fc2f5-6,SENT,ACKED,29.63
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,7,336fc2f5-7,SENT,ACKED,31.03
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,8,336fc2f5-8,SENT,ACKED,24.70
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,9,336fc2f5-9,SENT,ACKED,35.22
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,10,336fc2f5-10,SENT,ACKED,17.89
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,11,336fc2f5-11,SENT,ACKED,27.94
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,12,336fc2f5-12,SENT,ACKED,22.35
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,13,336fc2f5-13,SENT,ACKED,19.55
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,14,336fc2f5-14,SENT,ACKED,18.72
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,15,336fc2f5-15,SENT,ACKED,20.66
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,16,336fc2f5-16,SENT,ACKED,21.30
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,17,336fc2f5-17,SENT,ACKED,31.16
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,18,336fc2f5-18,SENT,ACKED,18.67
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,19,336fc2f5-19,SENT,ACKED,36.55
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,20,336fc2f5-20,SENT,ACKED,17.53
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,21,336fc2f5-21,SENT,ACKED,17.07
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,22,336fc2f5-22,SENT,ACKED,86.82
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,23,336fc2f5-23,SENT,ACKED,44.51
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,24,336fc2f5-24,SENT,ACKED,37.61
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,25,336fc2f5-25,SENT,ACKED,30.67
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,26,336fc2f5-26,SENT,ACKED,113.02
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,27,336fc2f5-27,SENT,ACKED,112.72
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,28,336fc2f5-28,SENT,ACKED,62.56
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,29,336fc2f5-29,SENT,ACKED,21.97
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,30,336fc2f5-30,SENT,ACKED,30.55
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,31,336fc2f5-31,SENT,ACKED,22.32
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,32,336fc2f5-32,SENT,ACKED,21.12
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,33,336fc2f5-33,SENT,ACKED,37.26
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,34,336fc2f5-34,SENT,ACKED,27.98
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,35,336fc2f5-35,SENT,ACKED,34.30
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,36,336fc2f5-36,SENT,ACKED,26.43
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,37,336fc2f5-37,SENT,ACKED,37.00
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,38,336fc2f5-38,SENT,ACKED,34.57
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,39,336fc2f5-39,SENT,ACKED,35.64
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,40,336fc2f5-40,SENT,ACKED,18.04
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,41,336fc2f5-41,SENT,ACKED,28.48
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,42,336fc2f5-42,SENT,ACKED,32.18
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,43,336fc2f5-43,SENT,ACKED,47.00
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,44,336fc2f5-44,SENT,ACKED,25.78
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,45,336fc2f5-45,SENT,ACKED,19.19
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,46,336fc2f5-46,SENT,ACKED,28.44
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,47,336fc2f5-47,SENT,ACKED,66.92
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,48,336fc2f5-48,SENT,ACKED,59.57
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,49,336fc2f5-49,SENT,ACKED,44.21
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,50,336fc2f5-50,SENT,ACKED,97.23
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,51,336fc2f5-51,SENT,ACKED,96.53
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,52,336fc2f5-52,SENT,ACKED,80.17
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,53,336fc2f5-53,SENT,ACKED,80.26
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,54,336fc2f5-54,SENT,ACKED,50.61
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,55,336fc2f5-55,SENT,ACKED,59.09
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,56,336fc2f5-56,SENT,ACKED,54.85
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,57,336fc2f5-57,SENT,ACKED,56.23
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,58,336fc2f5-58,SENT,ACKED,61.57
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,59,336fc2f5-59,SENT,ACKED,19.12
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,60,336fc2f5-60,SENT,ACKED,37.67
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,61,336fc2f5-61,SENT,ACKED,29.27
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,62,336fc2f5-62,SENT,ACKED,24.68
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,63,336fc2f5-63,SENT,ACKED,49.77
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,64,336fc2f5-64,SENT,ACKED,45.87
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,65,336fc2f5-65,SENT,ACKED,20.05
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,66,336fc2f5-66,SENT,ACKED,24.26
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,67,336fc2f5-67,SENT,ACKED,28.57
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,68,336fc2f5-68,SENT,ACKED,30.09
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,69,336fc2f5-69,SENT,ACKED,30.74
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,70,336fc2f5-70,SENT,ACKED,26.66
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,71,336fc2f5-71,SENT,ACKED,32.98
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,72,336fc2f5-72,SENT,ACKED,58.83
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,73,336fc2f5-73,SENT,ACKED,20.32
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,74,336fc2f5-74,SENT,ACKED,23.71
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,75,336fc2f5-75,SENT,ACKED,19.53
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,76,336fc2f5-76,SENT,ACKED,15.78
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,77,336fc2f5-77,SENT,ACKED,17.38
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,78,336fc2f5-78,SENT,ACKED,17.19
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,79,336fc2f5-79,SENT,ACKED,51.40
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,80,336fc2f5-80,SENT,ACKED,44.25
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,81,336fc2f5-81,SENT,ACKED,93.56
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,82,336fc2f5-82,SENT,ACKED,46.10
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,83,336fc2f5-83,SENT,ACKED,87.86
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,84,336fc2f5-84,SENT,ACKED,87.03
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,85,336fc2f5-85,SENT,ACKED,37.27
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,86,336fc2f5-86,SENT,ACKED,17.87
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,87,336fc2f5-87,SENT,ACKED,32.23
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,88,336fc2f5-88,SENT,ACKED,35.81
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,89,336fc2f5-89,SENT,ACKED,30.30
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,90,336fc2f5-90,SENT,ACKED,44.74
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,91,336fc2f5-91,SENT,ACKED,40.86
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,92,336fc2f5-92,SENT,ACKED,32.84
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,93,336fc2f5-93,SENT,ACKED,35.06
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,94,336fc2f5-94,SENT,ACKED,35.20
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,95,336fc2f5-95,SENT,ACKED,62.29
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,96,336fc2f5-96,SENT,ACKED,61.27
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,97,336fc2f5-97,SENT,ACKED,18.46
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,98,336fc2f5-98,SENT,ACKED,25.58
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,99,336fc2f5-99,SENT,ACKED,27.41
+336fc2f5,Preksha's S23,Paramesh's A50,100,100,1.0,50,100,336fc2f5-100,SENT,ACKED,23.46
+
+summary_metric,value
+session_id,336fc2f5
+local_device,Preksha's S23
+remote_device,Paramesh's A50
+configured_message_size_bytes,100
+actual_message_size_bytes,100
+distance_m,1.0
+total_messages_sent,100
+successful_acks,100
+failed_or_timed_out,0
+delivery_success_percent,100.00
+avg_rtt_ms,38.73
+median_rtt_ms,31.09
+min_rtt_ms,15.78
+max_rtt_ms,113.02
+estimated_one_way_latency_rtt_half_ms,19.36
