@@ -1,0 +1,1905 @@
+diff --git a/.github/workflows/android.yml b/.github/workflows/android.yml
+new file mode 100644
+index 0000000..d36baf2
+--- /dev/null
++++ b/.github/workflows/android.yml
+@@ -0,0 +1,28 @@
++name: Android CI
++
++on:
++  push:
++  pull_request:
++
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: "21"
++
++      - uses: gradle/actions/setup-gradle@v4
++
++      - name: Unit tests and debug APK
++        run: |
++          chmod +x gradlew
++          ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
++
++      - uses: actions/upload-artifact@v4
++        with:
++          name: itantra-debug-apk
++          path: app/build/outputs/apk/debug/*.apk
+diff --git a/.gitignore b/.gitignore
+index cad963b..2d2ca2e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -13,3 +13,9 @@
+ .externalNativeBuild
+ .cxx
+ local.properties
++
++# Voice Bridge: downloaded native library and model cache (never commit these)
++app/libs/
++models_cache/
++*.onnx
++*.tar.bz2
+diff --git a/README.md b/README.md
+index 769a9c3..8db571b 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,17 @@
+-# iTantra
+\ No newline at end of file
++# iTantra: offline Indic voice over Bluetooth
++
++SIH 2026 (PS SIH26173, team GiveMeSomeSunshine). Two phones, no internet: speak Hindi or Kannada on one phone,
++hear it spoken on the other. Speech is transcribed on-device (AI4Bharat IndicConformer INT8), only the text is
++sent over Bluetooth (RFCOMM or BLE), and the receiver speaks it with an offline Piper voice. An SOS button sends
++an alarm and a spoken emergency message.
++
++* How to build and run: [docs/RUNNING.md](docs/RUNNING.md)
++* How it fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
++* Component reports: `prototypes/bluetooth/` (transport), `modules/offline-stt-benchmark/` (speech-to-text)
++
++Quick start
++
++```bash
++python scripts/fetch_models.py     # models -> connected phone
++./gradlew :app:installDebug        # install, then open the Voice tab
++```
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 4628b85..34b33f6 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -1,8 +1,54 @@
++import java.net.URL
++import java.security.MessageDigest
++
+ plugins {
+     alias(libs.plugins.android.application)
+     alias(libs.plugins.kotlin.compose)
+ }
+ 
++// ---- sherpa-onnx (offline STT + TTS) ---------------------------------------------------------------
++// 1.13.8 is deliberately pinned: it still bundles espeak-ng, which Piper voices need for phonemization.
++// sherpa-onnx >= 2.0.0 ignores the VITS data dir (the app then cannot speak Piper voices), see docs/RUNNING.md.
++val sherpaOnnxVersion = "1.13.8"
++val sherpaOnnxSha256 = "633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96"
++val sherpaOnnxAar = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaOnnxVersion.aar").asFile
++
++fun sha256Of(file: File): String {
++    val digest = MessageDigest.getInstance("SHA-256")
++    file.inputStream().use { input ->
++        val buffer = ByteArray(1 shl 16)
++        while (true) {
++            val n = input.read(buffer)
++            if (n < 0) break
++            digest.update(buffer, 0, n)
++        }
++    }
++    return digest.digest().joinToString("") { "%02x".format(it) }
++}
++
++val downloadSherpaOnnx by tasks.registering {
++    description = "Downloads sherpa-onnx-$sherpaOnnxVersion.aar (once) and verifies its SHA-256."
++    outputs.file(sherpaOnnxAar)
++    onlyIf { !sherpaOnnxAar.exists() || sha256Of(sherpaOnnxAar) != sherpaOnnxSha256 }
++    doLast {
++        sherpaOnnxAar.parentFile.mkdirs()
++        val tmp = File(sherpaOnnxAar.parentFile, sherpaOnnxAar.name + ".part")
++        tmp.delete()
++        val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/sherpa-onnx-$sherpaOnnxVersion.aar"
++        logger.lifecycle("Downloading $url")
++        URL(url).openStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
++        val actual = sha256Of(tmp)
++        if (actual != sherpaOnnxSha256) {
++            tmp.delete()
++            throw GradleException("SHA-256 mismatch for sherpa-onnx AAR: expected $sherpaOnnxSha256 but got $actual")
++        }
++        sherpaOnnxAar.delete()
++        tmp.renameTo(sherpaOnnxAar)
++    }
++}
++
++tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(downloadSherpaOnnx) }
++
+ android {
+     namespace = "com.itantra.transceiver"
+     compileSdk {
+@@ -17,6 +63,11 @@ android {
+         versionName = "1.0"
+ 
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
++
++        // Real phones only (keeps the APK ~35 MB smaller). Add "x86_64" here to use an emulator.
++        ndk {
++            abiFilters += listOf("arm64-v8a")
++        }
+     }
+ 
+     buildTypes {
+@@ -44,6 +95,8 @@ dependencies {
+     implementation(libs.androidx.compose.ui.tooling.preview)
+     implementation(libs.androidx.core.ktx)
+     implementation(libs.androidx.lifecycle.runtime.ktx)
++    implementation(files(sherpaOnnxAar) { builtBy(downloadSherpaOnnx) })
++    implementation(libs.kotlinx.coroutines.android)
+     testImplementation(libs.junit)
+     androidTestImplementation(platform(libs.androidx.compose.bom))
+     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 5f0dbc2..a1d8177 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -34,8 +34,27 @@
+     <uses-permission
+         android:name="android.permission.BLUETOOTH_ADVERTISE" />
+ 
++    <!-- Voice Bridge: microphone for push-to-talk, vibration for SOS alerts. -->
++    <uses-feature
++        android:name="android.hardware.microphone"
++        android:required="false" />
++
++    <uses-permission android:name="android.permission.RECORD_AUDIO" />
++    <uses-permission android:name="android.permission.VIBRATE" />
++
++    <!-- Used ONLY for the optional one-time speech-model download. Remove it if you only side-load models
++         with scripts/fetch_models.py; the app works fully offline afterwards. -->
++    <uses-permission android:name="android.permission.INTERNET" />
++
++    <!-- Lets the app find the Android system text-to-speech engine (fallback voice). -->
++    <queries>
++        <intent>
++            <action android:name="android.intent.action.TTS_SERVICE" />
++        </intent>
++    </queries>
++
+     <application
+-        android:allowBackup="true"
++        android:allowBackup="false"
+         android:dataExtractionRules="@xml/data_extraction_rules"
+         android:fullBackupContent="@xml/backup_rules"
+         android:icon="@mipmap/ic_launcher"
+diff --git a/app/src/main/java/com/itantra/transceiver/MainActivity.kt b/app/src/main/java/com/itantra/transceiver/MainActivity.kt
+index d142bac..790d4a5 100644
+--- a/app/src/main/java/com/itantra/transceiver/MainActivity.kt
++++ b/app/src/main/java/com/itantra/transceiver/MainActivity.kt
+@@ -49,6 +49,9 @@ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
+ import com.itantra.transceiver.ui.theme.ITantraTheme
++import com.itantra.transceiver.voice.VoiceController
++import com.itantra.transceiver.voice.VoiceProtocol
++import com.itantra.transceiver.voice.VoiceScreen
+ import java.nio.charset.StandardCharsets
+ import java.text.SimpleDateFormat
+ import java.util.Date
+@@ -106,6 +109,7 @@ fun BluetoothScreen() {
+     val rfcommManager = remember { BluetoothManager(context) }
+     val bleManager = remember { BleManager(context) }
+     val batteryMonitor = remember { BatteryMonitor(context) }
++    val voiceController = remember { VoiceController(context.applicationContext) }
+ 
+     var transportMode by rememberSaveable { mutableStateOf(TransportMode.RFCOMM) }
+     val activeTransport: BluetoothTransport =
+@@ -412,6 +416,8 @@ fun BluetoothScreen() {
+ 
+     DisposableEffect(transportMode, rfcommManager, bleManager, testLabController) {
+         val current = if (transportMode == TransportMode.RFCOMM) rfcommManager else bleManager
++        voiceController.sender = { line -> current.sendMessage(line) }
++        voiceController.isConnected = { current.getConnectionState() == TransportConnectionState.CONNECTED }
+         current.setAckListener { ack ->
+             testLabController.onAckReceived(ack)
+         }
+@@ -431,10 +437,13 @@ fun BluetoothScreen() {
+             }
+ 
+             override fun onMessageReceived(message: String) {
++                // Voice Bridge messages are spoken aloud instead of shown in the chat list.
++                if (voiceController.onIncoming(message)) return
+                 messages.add(ChatMessage(isOutgoing = false, text = message))
+             }
+ 
+             override fun onMessageSent(message: String) {
++                if (VoiceProtocol.isVoiceLine(message)) return
+                 messages.add(ChatMessage(isOutgoing = true, text = message))
+             }
+ 
+@@ -453,6 +462,7 @@ fun BluetoothScreen() {
+     DisposableEffect(Unit) {
+         onDispose {
+             testLabController.shutdown()
++            voiceController.shutdown()
+             rfcommManager.shutdown()
+             bleManager.shutdown()
+             exportExecutor.shutdown()
+@@ -501,6 +511,11 @@ fun BluetoothScreen() {
+                     },
+                     text = { Text("Bluetooth Test Lab") }
+                 )
++                Tab(
++                    selected = selectedTab == 2,
++                    onClick = { selectedTab = 2 },
++                    text = { Text("Voice") }
++                )
+             }
+ 
+             if (selectedTab == 0) {
+@@ -765,6 +780,12 @@ fun BluetoothScreen() {
+                         }
+                     }
+                 }
++            } else if (selectedTab == 2) {
++                VoiceScreen(
++                    controller = voiceController,
++                    isConnected = connectionState == TransportConnectionState.CONNECTED,
++                    connectionStatus = status
++                )
+             } else {
+                 TestLabScreen(
+                     transportMode = transportMode,
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/AudioPlayer.kt b/app/src/main/java/com/itantra/transceiver/voice/AudioPlayer.kt
+new file mode 100644
+index 0000000..d72ad61
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/AudioPlayer.kt
+@@ -0,0 +1,94 @@
++package com.itantra.transceiver.voice
++
++import android.media.AudioAttributes
++import android.media.AudioFormat
++import android.media.AudioTrack
++import android.os.SystemClock
++import java.util.concurrent.Executors
++
++/**
++ * Plays synthesized speech chunks back-to-back on a single background thread, so the first sentence can
++ * start playing while later sentences are still being synthesized.
++ *
++ * Urgent (SOS) audio uses USAGE_ALARM so it follows the alarm volume and is allowed through normal
++ * Do-Not-Disturb "priority" settings on most phones. This is not a guarantee on every device/ROM.
++ */
++class AudioPlayer {
++
++    private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "itantra-audio") }
++    @Volatile private var generation = 0
++    @Volatile private var currentTrack: AudioTrack? = null
++
++    fun enqueue(samples: FloatArray, sampleRate: Int, urgent: Boolean) {
++        if (samples.isEmpty()) return
++        val gen = generation
++        executor.execute {
++            if (gen == generation) playBlocking(samples, sampleRate, urgent, gen)
++        }
++    }
++
++    /** Drops queued audio and stops whatever is playing. */
++    fun stop() {
++        generation++
++        try {
++            currentTrack?.pause()
++            currentTrack?.flush()
++        } catch (_: IllegalStateException) {
++        }
++    }
++
++    fun shutdown() {
++        stop()
++        executor.shutdownNow()
++    }
++
++    private fun playBlocking(samples: FloatArray, sampleRate: Int, urgent: Boolean, gen: Int) {
++        val attributes = AudioAttributes.Builder()
++            .setUsage(if (urgent) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA)
++            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
++            .build()
++        val format = AudioFormat.Builder()
++            .setSampleRate(sampleRate)
++            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
++            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
++            .build()
++        val minBuffer = AudioTrack.getMinBufferSize(
++            sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT
++        )
++        val track = try {
++            AudioTrack.Builder()
++                .setAudioAttributes(attributes)
++                .setAudioFormat(format)
++                .setBufferSizeInBytes(maxOf(minBuffer, 4096) * 2)
++                .setTransferMode(AudioTrack.MODE_STREAM)
++                .build()
++        } catch (_: Exception) {
++            return
++        }
++
++        currentTrack = track
++        try {
++            track.play()
++            var offset = 0
++            while (offset < samples.size && gen == generation) {
++                val toWrite = minOf(4096, samples.size - offset)
++                val written = track.write(samples, offset, toWrite, AudioTrack.WRITE_BLOCKING)
++                if (written < 0) break
++                offset += written
++            }
++            // Wait for the buffer to drain so consecutive chunks do not cut each other off.
++            val deadline = SystemClock.elapsedRealtime() + samples.size * 1000L / sampleRate + 1500
++            while (gen == generation &&
++                track.playbackHeadPosition < samples.size &&
++                SystemClock.elapsedRealtime() < deadline
++            ) {
++                Thread.sleep(15)
++            }
++            track.stop()
++        } catch (_: Exception) {
++        } finally {
++            currentTrack = null
++            track.release()
++        }
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/AudioRecorder.kt b/app/src/main/java/com/itantra/transceiver/voice/AudioRecorder.kt
+new file mode 100644
+index 0000000..cd6c8ed
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/AudioRecorder.kt
+@@ -0,0 +1,86 @@
++package com.itantra.transceiver.voice
++
++import android.annotation.SuppressLint
++import android.media.AudioFormat
++import android.media.AudioRecord
++import android.media.MediaRecorder
++
++/** Push-to-talk microphone capture: 16 kHz, mono, 16-bit PCM, up to [MAX_SECONDS]. */
++class AudioRecorder {
++
++    private var record: AudioRecord? = null
++    private var thread: Thread? = null
++    @Volatile private var recording = false
++
++    private val pcm = ShortArray(SAMPLE_RATE * MAX_SECONDS)
++    private var length = 0
++
++    @SuppressLint("MissingPermission") // The UI requests RECORD_AUDIO before calling start().
++    @Synchronized
++    fun start(): Boolean {
++        if (recording) return false
++        val minBuffer = AudioRecord.getMinBufferSize(
++            SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
++        )
++        if (minBuffer <= 0) return false
++
++        val rec = try {
++            AudioRecord(
++                MediaRecorder.AudioSource.VOICE_RECOGNITION,
++                SAMPLE_RATE,
++                AudioFormat.CHANNEL_IN_MONO,
++                AudioFormat.ENCODING_PCM_16BIT,
++                minBuffer * 2
++            )
++        } catch (_: Exception) {
++            return false
++        }
++        if (rec.state != AudioRecord.STATE_INITIALIZED) {
++            rec.release()
++            return false
++        }
++
++        length = 0
++        record = rec
++        recording = true
++        rec.startRecording()
++
++        thread = Thread({
++            val chunk = ShortArray(1024)
++            while (recording && length < pcm.size) {
++                val n = rec.read(chunk, 0, minOf(chunk.size, pcm.size - length))
++                if (n <= 0) break
++                System.arraycopy(chunk, 0, pcm, length, n)
++                length += n
++            }
++        }, "itantra-mic").also { it.start() }
++        return true
++    }
++
++    /** Stops capture and returns the audio as floats in [-1, 1] (empty if nothing was recorded). */
++    @Synchronized
++    fun stop(): FloatArray {
++        if (!recording && record == null) return FloatArray(0)
++        recording = false
++        thread?.join(1500)
++        thread = null
++        record?.let {
++            try {
++                it.stop()
++            } catch (_: IllegalStateException) {
++            }
++            it.release()
++        }
++        record = null
++
++        val n = length
++        return FloatArray(n) { pcm[it] / 32768f }
++    }
++
++    fun isRecording(): Boolean = recording
++
++    companion object {
++        const val SAMPLE_RATE = 16_000
++        const val MAX_SECONDS = 30
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/ModelDownloader.kt b/app/src/main/java/com/itantra/transceiver/voice/ModelDownloader.kt
+new file mode 100644
+index 0000000..0a22aeb
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/ModelDownloader.kt
+@@ -0,0 +1,73 @@
++package com.itantra.transceiver.voice
++
++import java.io.File
++import java.io.IOException
++import java.net.HttpURLConnection
++import java.net.URL
++
++/**
++ * One-time download of the IndicConformer INT8 speech models (~190 MB per language) from Hugging Face, the
++ * same source used by modules/offline-stt-benchmark. After this the app never needs the network again.
++ * Blocking: call from a background thread.
++ */
++object ModelDownloader {
++
++    private const val BASE =
++        "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx/resolve/main"
++    private const val MIN_MODEL_BYTES = 50_000_000L
++
++    fun downloadStt(paths: VoiceModelPaths, lang: VoiceLanguage, onProgress: (Int) -> Unit) {
++        require(lang.sttSupported) { "No speech model for ${lang.displayName}" }
++        paths.sttDir(lang).mkdirs()
++        download("$BASE/${lang.code}/model.int8.onnx", paths.sttModel(lang), MIN_MODEL_BYTES, onProgress)
++        download("$BASE/tokens.txt", paths.sttTokens(lang), 1L) { }
++    }
++
++    private fun download(url: String, dest: File, minBytes: Long, onProgress: (Int) -> Unit) {
++        if (dest.isFile && dest.length() >= minBytes) return
++
++        val part = File(dest.parentFile, dest.name + ".part")
++        part.delete()
++        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
++            connectTimeout = 20_000
++            readTimeout = 30_000
++            instanceFollowRedirects = true
++        }
++        try {
++            connection.connect()
++            if (connection.responseCode !in 200..299) {
++                throw IOException("HTTP ${connection.responseCode} while downloading ${dest.name}")
++            }
++            val total = connection.contentLengthLong
++            var done = 0L
++            var lastPercent = -1
++            connection.inputStream.use { input ->
++                part.outputStream().use { output ->
++                    val buffer = ByteArray(64 * 1024)
++                    while (true) {
++                        val n = input.read(buffer)
++                        if (n < 0) break
++                        output.write(buffer, 0, n)
++                        done += n
++                        if (total > 0) {
++                            val percent = (done * 100 / total).toInt()
++                            if (percent != lastPercent) {
++                                lastPercent = percent
++                                onProgress(percent)
++                            }
++                        }
++                    }
++                }
++            }
++            if (part.length() < minBytes) {
++                part.delete()
++                throw IOException("Downloaded file for ${dest.name} is too small - check your connection")
++            }
++            dest.delete()
++            if (!part.renameTo(dest)) throw IOException("Could not save ${dest.name}")
++        } finally {
++            connection.disconnect()
++            if (part.exists()) part.delete()
++        }
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/SttEngine.kt b/app/src/main/java/com/itantra/transceiver/voice/SttEngine.kt
+new file mode 100644
+index 0000000..f3914ed
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/SttEngine.kt
+@@ -0,0 +1,79 @@
++package com.itantra.transceiver.voice
++
++import com.k2fsa.sherpa.onnx.FeatureConfig
++import com.k2fsa.sherpa.onnx.OfflineModelConfig
++import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
++import com.k2fsa.sherpa.onnx.OfflineRecognizer
++import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
++
++/**
++ * Offline speech-to-text using AI4Bharat IndicConformer INT8 (NeMo CTC) through sherpa-onnx.
++ * Configuration mirrors the benchmarked setup in modules/offline-stt-benchmark (SherpaSttEngine).
++ *
++ * Only one language model is kept in memory at a time (~600 MB peak RAM was measured on a Galaxy S23 FE),
++ * so switching language reloads the model.
++ */
++class SttEngine(private val paths: VoiceModelPaths) {
++
++    private var recognizer: OfflineRecognizer? = null
++    private var loadedLanguage: VoiceLanguage? = null
++
++    /** Loads the model for [lang] if needed. Returns load time in ms (0 if it was already loaded). */
++    @Synchronized
++    fun ensureLoaded(lang: VoiceLanguage): Long {
++        require(lang.sttSupported) { "Speech recognition is not available for ${lang.displayName}" }
++        if (loadedLanguage == lang && recognizer != null) return 0L
++        check(paths.sttReady(lang)) {
++            "${lang.displayName} speech model is missing. Download it from the Voice tab or run scripts/fetch_models.py"
++        }
++        release()
++
++        val modelConfig = OfflineModelConfig(
++            nemo = OfflineNemoEncDecCtcModelConfig(model = paths.sttModel(lang).absolutePath),
++            tokens = paths.sttTokens(lang).absolutePath,
++            numThreads = NUM_THREADS,
++            debug = false,
++            provider = "cpu",
++        )
++        val config = OfflineRecognizerConfig(
++            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
++            modelConfig = modelConfig,
++            decodingMethod = "greedy_search",
++        )
++
++        val start = System.nanoTime()
++        recognizer = OfflineRecognizer(assetManager = null, config = config)
++        loadedLanguage = lang
++        return (System.nanoTime() - start) / 1_000_000
++    }
++
++    /** Transcribes 16 kHz mono float samples in [-1, 1]. */
++    @Synchronized
++    fun transcribe(samples16kMono: FloatArray): String {
++        val active = recognizer ?: throw IllegalStateException("Speech model is not loaded")
++        val stream = active.createStream()
++        try {
++            stream.acceptWaveform(samples16kMono, SAMPLE_RATE)
++            active.decode(stream)
++            return active.getResult(stream).text.trim()
++        } finally {
++            stream.release()
++        }
++    }
++
++    @Synchronized
++    fun release() {
++        try {
++            recognizer?.release()
++        } catch (_: Throwable) {
++        } finally {
++            recognizer = null
++            loadedLanguage = null
++        }
++    }
++
++    companion object {
++        const val SAMPLE_RATE = 16_000
++        private const val NUM_THREADS = 4
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/TextNormalizer.kt b/app/src/main/java/com/itantra/transceiver/voice/TextNormalizer.kt
+new file mode 100644
+index 0000000..8b49128
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/TextNormalizer.kt
+@@ -0,0 +1,63 @@
++package com.itantra.transceiver.voice
++
++/** Text clean-up before speech synthesis, plus sentence chunking so playback can start early. */
++object TextNormalizer {
++
++    /**
++     * Piper/espeak-ng reads ASCII digits correctly in Hindi and Kannada, but the Indic digit glyphs
++     * (e.g. Odia digits were silently skipped in the TTS benchmark) are not reliably handled, so map
++     * Devanagari (०-९) and Kannada (೦-೯) digits to ASCII.
++     */
++    fun normalizeForTts(text: String): String {
++        val sb = StringBuilder(text.length)
++        for (c in text) {
++            sb.append(
++                when (c) {
++                    in '\u0966'..'\u096F' -> '0' + (c - '\u0966')
++                    in '\u0CE6'..'\u0CEF' -> '0' + (c - '\u0CE6')
++                    else -> c
++                }
++            )
++        }
++        return sb.toString().replace(Regex("\\s+"), " ").trim()
++    }
++
++    /**
++     * Splits [text] into sentence-sized chunks (at . ? ! । and newlines); any chunk longer than
++     * [maxChars] is further split at commas, then at spaces. Chunks are synthesized one by one so the
++     * first one can start playing while the rest are still being generated.
++     */
++    fun splitForTts(text: String, maxChars: Int = 120): List<String> {
++        val normalized = normalizeForTts(text)
++        if (normalized.isEmpty()) return emptyList()
++
++        val sentences = Regex("(?<=[.?!\u0964])\\s+").split(normalized).map { it.trim() }.filter { it.isNotEmpty() }
++        val out = ArrayList<String>()
++        for (s in sentences) {
++            if (s.length <= maxChars) {
++                out.add(s)
++                continue
++            }
++            var current = StringBuilder()
++            fun flush() {
++                if (current.isNotBlank()) out.add(current.toString().trim())
++                current = StringBuilder()
++            }
++            for (piece in Regex("(?<=,)\\s+").split(s)) {
++                if (piece.length > maxChars) {
++                    flush()
++                    for (word in piece.split(' ')) {
++                        if (current.length + word.length + 1 > maxChars) flush()
++                        current.append(word).append(' ')
++                    }
++                    flush()
++                } else {
++                    if (current.length + piece.length + 1 > maxChars) flush()
++                    current.append(piece).append(' ')
++                }
++            }
++            flush()
++        }
++        return out
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/TtsManager.kt b/app/src/main/java/com/itantra/transceiver/voice/TtsManager.kt
+new file mode 100644
+index 0000000..7afd0f0
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/TtsManager.kt
+@@ -0,0 +1,171 @@
++package com.itantra.transceiver.voice
++
++import android.content.Context
++import android.media.AudioManager
++import android.os.Bundle
++import android.speech.tts.TextToSpeech
++import com.k2fsa.sherpa.onnx.OfflineTts
++import com.k2fsa.sherpa.onnx.OfflineTtsConfig
++import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
++import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
++import java.util.Locale
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++
++/**
++ * Offline text-to-speech.
++ *
++ *  1. Preferred: Piper VITS voices through sherpa-onnx (benchmarked: RTF ~0.26 English, ~0.34 Hindi on a
++ *     Redmi 12 5G with 2 threads). Text is split into sentences; each sentence is queued for playback as
++ *     soon as it is synthesized.
++ *  2. Fallback: Android's built-in TextToSpeech, if the Piper voice for that language is not on the phone.
++ *
++ * All methods that synthesize are blocking: call them from a background thread.
++ */
++class TtsManager(
++    context: Context,
++    private val paths: VoiceModelPaths,
++    private val player: AudioPlayer,
++) {
++    data class Result(
++        val engine: String,
++        val firstAudioMs: Long,
++        val synthesisMs: Long,
++        val audioSeconds: Float,
++    )
++
++    private val appContext = context.applicationContext
++    private val piperLock = Any()
++    private val piperCache = LinkedHashMap<VoiceLanguage, OfflineTts>()
++
++    private val systemLock = Any()
++    private var systemTts: TextToSpeech? = null
++    private var systemReady = false
++    private val systemInit = CountDownLatch(1)
++
++    fun usesPiper(lang: VoiceLanguage): Boolean = paths.piperReady(lang)
++
++    /** Loads the Piper voice for [lang] ahead of time so the first spoken message is not delayed. */
++    fun preload(lang: VoiceLanguage) {
++        if (paths.piperReady(lang)) synchronized(piperLock) { loadPiper(lang) }
++    }
++
++    fun speak(text: String, lang: VoiceLanguage, urgent: Boolean): Result {
++        val chunks = TextNormalizer.splitForTts(text)
++        require(chunks.isNotEmpty()) { "Nothing to speak" }
++        return if (paths.piperReady(lang)) {
++            synchronized(piperLock) { speakPiper(chunks, lang, urgent) }
++        } else {
++            speakWithSystemVoice(chunks.joinToString(" "), lang, urgent)
++        }
++    }
++
++    fun stopPlayback() {
++        player.stop()
++        synchronized(systemLock) { systemTts?.stop() }
++    }
++
++    /** Frees native memory held by Piper voices (the Android system engine is kept). */
++    fun releaseVoices() {
++        synchronized(piperLock) {
++            piperCache.values.forEach { runCatching { it.release() } }
++            piperCache.clear()
++        }
++    }
++
++    fun shutdown() {
++        releaseVoices()
++        synchronized(systemLock) {
++            systemTts?.shutdown()
++            systemTts = null
++        }
++    }
++
++    // ---- Piper via sherpa-onnx ------------------------------------------------------------------
++
++    private fun loadPiper(lang: VoiceLanguage): OfflineTts {
++        piperCache[lang]?.let { return it }
++        // Keep at most two voices resident to bound memory (each is roughly 250-300 MB of RAM).
++        while (piperCache.size >= MAX_RESIDENT_VOICES) {
++            val oldest = piperCache.keys.first()
++            runCatching { piperCache.remove(oldest)?.release() }
++        }
++        val onnx = paths.piperOnnx(lang) ?: throw IllegalStateException("Piper model file not found")
++        val vits = OfflineTtsVitsModelConfig(
++            model = onnx.absolutePath,
++            tokens = paths.piperTokens(lang).absolutePath,
++            dataDir = paths.piperDataDir(lang).absolutePath,
++        )
++        val config = OfflineTtsConfig(
++            model = OfflineTtsModelConfig(
++                vits = vits,
++                numThreads = TTS_THREADS, // 2 threads was fastest in the benchmark
++                debug = false,
++                provider = "cpu",
++            ),
++        )
++        val tts = OfflineTts(assetManager = null, config = config)
++        piperCache[lang] = tts
++        return tts
++    }
++
++    private fun speakPiper(chunks: List<String>, lang: VoiceLanguage, urgent: Boolean): Result {
++        val tts = loadPiper(lang)
++        val start = System.nanoTime()
++        var firstAudioMs = -1L
++        var totalSamples = 0L
++        var sampleRate = 22_050
++        for (chunk in chunks) {
++            val audio = tts.generate(chunk, 0, 1.0f)
++            if (firstAudioMs < 0) firstAudioMs = (System.nanoTime() - start) / 1_000_000
++            sampleRate = audio.sampleRate
++            totalSamples += audio.samples.size
++            player.enqueue(audio.samples, audio.sampleRate, urgent)
++        }
++        val synthMs = (System.nanoTime() - start) / 1_000_000
++        return Result("Piper (${lang.displayName})", firstAudioMs, synthMs, totalSamples / sampleRate.toFloat())
++    }
++
++    // ---- Android system TextToSpeech fallback ---------------------------------------------------
++
++    private fun ensureSystemTts(): TextToSpeech {
++        synchronized(systemLock) {
++            if (systemTts == null) {
++                systemTts = TextToSpeech(appContext) { status ->
++                    systemReady = status == TextToSpeech.SUCCESS
++                    systemInit.countDown()
++                }
++            }
++        }
++        if (!systemInit.await(5, TimeUnit.SECONDS) || !systemReady) {
++            throw IllegalStateException("The Android text-to-speech engine is not available on this phone")
++        }
++        return systemTts!!
++    }
++
++    private fun speakWithSystemVoice(text: String, lang: VoiceLanguage, urgent: Boolean): Result {
++        val engine = ensureSystemTts()
++        val locale = Locale.forLanguageTag(lang.localeTag)
++        val availability = engine.isLanguageAvailable(locale)
++        if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
++            throw IllegalStateException(
++                "No ${lang.displayName} voice is installed. Add the Piper voice (see docs/RUNNING.md) " +
++                    "or install one in Android Settings > Text-to-speech."
++            )
++        }
++        engine.setLanguage(locale)
++        val params = Bundle().apply {
++            putInt(
++                TextToSpeech.Engine.KEY_PARAM_STREAM,
++                if (urgent) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC
++            )
++        }
++        engine.speak(text, TextToSpeech.QUEUE_ADD, params, "itantra-${System.nanoTime()}")
++        return Result("Android system voice (${lang.displayName})", 0L, 0L, 0f)
++    }
++
++    companion object {
++        private const val TTS_THREADS = 2
++        private const val MAX_RESIDENT_VOICES = 2
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/VoiceController.kt b/app/src/main/java/com/itantra/transceiver/voice/VoiceController.kt
+new file mode 100644
+index 0000000..ca86b8d
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/VoiceController.kt
+@@ -0,0 +1,300 @@
++package com.itantra.transceiver.voice
++
++import android.content.Context
++import android.media.AudioManager
++import android.media.ToneGenerator
++import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import android.os.VibrationEffect
++import android.os.Vibrator
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateListOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.launch
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++
++/**
++ * Glue between the microphone, offline speech models and the existing Bluetooth transport.
++ *
++ *   Phone A:  hold-to-talk -> AudioRecorder -> SttEngine -> "V1|hi|MSG|<text>" -> transport.sendMessage
++ *   Phone B:  transport.onMessageReceived -> VoiceProtocol.decode -> TtsManager -> AudioPlayer
++ *
++ * Only text crosses Bluetooth, never audio.
++ */
++class VoiceController(context: Context) {
++
++    enum class Phase(val label: String) {
++        IDLE("Ready"),
++        RECORDING("Listening... release to send"),
++        TRANSCRIBING("Transcribing..."),
++        SENDING("Sending..."),
++    }
++
++    private val appContext = context.applicationContext
++    private val mainHandler = Handler(Looper.getMainLooper())
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
++
++    val paths = VoiceModelPaths(appContext)
++    private val recorder = AudioRecorder()
++    private val player = AudioPlayer()
++    private val stt = SttEngine(paths)
++    private val tts = TtsManager(appContext, paths, player)
++
++    // ---- UI state -------------------------------------------------------------------------------
++    var language by mutableStateOf(VoiceLanguage.HINDI)
++        private set
++    var phase by mutableStateOf(Phase.IDLE)
++        private set
++    var isSynthesizing by mutableStateOf(false)
++        private set
++    var lastHeard by mutableStateOf("")
++        private set
++    var downloadStatus by mutableStateOf<String?>(null)
++        private set
++    var modelStatus by mutableStateOf<List<String>>(emptyList())
++        private set
++    val log = mutableStateListOf<String>()
++
++    // ---- Wiring provided by MainActivity --------------------------------------------------------
++    var sender: ((String) -> Unit)? = null
++    var isConnected: () -> Boolean = { false }
++
++    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
++
++    // ---- Public actions -------------------------------------------------------------------------
++
++    fun refreshModelStatus() {
++        modelStatus = VoiceLanguage.entries.map { lang ->
++            val input = when {
++                !lang.sttSupported -> "speech input: n/a (type instead)"
++                paths.sttReady(lang) -> "speech input: ready"
++                else -> "speech input: MODEL MISSING"
++            }
++            val output = if (paths.piperReady(lang)) {
++                "voice output: Piper (offline)"
++            } else {
++                "voice output: Android voice (fallback)"
++            }
++            "${lang.displayName}: $input | $output"
++        }
++    }
++
++    fun selectLanguage(lang: VoiceLanguage) {
++        language = lang
++        refreshModelStatus()
++        scope.launch { runCatching { tts.preload(lang) } }
++    }
++
++    /** Called when the push-to-talk button is pressed. The UI must hold RECORD_AUDIO permission. */
++    fun startTalking(): Boolean {
++        if (phase != Phase.IDLE) return false
++        val lang = language
++        if (!lang.sttSupported) {
++            addLog("Speech input is not available for ${lang.displayName}. Type the message instead.")
++            return false
++        }
++        if (!paths.sttReady(lang)) {
++            addLog("${lang.displayName} speech model is missing. Tap Download below, or run scripts/fetch_models.py.")
++            return false
++        }
++        tts.stopPlayback() // do not record our own speaker output
++        if (!recorder.start()) {
++            addLog("Could not open the microphone.")
++            return false
++        }
++        phase = Phase.RECORDING
++        return true
++    }
++
++    /** Called when the push-to-talk button is released. */
++    fun stopAndSend() {
++        if (phase != Phase.RECORDING) return
++        val samples = recorder.stop()
++        val lang = language
++        if (samples.size < AudioRecorder.SAMPLE_RATE / 3) {
++            addLog("Too short. Hold the button while speaking.")
++            phase = Phase.IDLE
++            return
++        }
++        phase = Phase.TRANSCRIBING
++        scope.launch {
++            try {
++                val loadMs = stt.ensureLoaded(lang)
++                val start = System.nanoTime()
++                val text = stt.transcribe(samples)
++                val sttMs = (System.nanoTime() - start) / 1_000_000
++                val audioSec = samples.size / AudioRecorder.SAMPLE_RATE.toFloat()
++                mainHandler.post { lastHeard = text }
++                if (text.isBlank()) {
++                    addLog("Nothing recognised. Try again, closer to the microphone.")
++                    return@launch
++                }
++                val loadNote = if (loadMs > 0) " (+ model load $loadMs ms)" else ""
++                addLog(
++                    String.format(Locale.US, "STT %d ms for %.1f s of audio%s: \"%s\"", sttMs, audioSec, loadNote, text)
++                )
++                mainHandler.post { phase = Phase.SENDING }
++                sendLine(text, lang, VoiceProtocol.Kind.MSG)
++            } catch (t: Throwable) {
++                addLog("Speech recognition failed: ${t.message ?: t.javaClass.simpleName}")
++            } finally {
++                mainHandler.post { phase = Phase.IDLE }
++            }
++        }
++    }
++
++    /** Sends typed text (also the fallback when speech input is unavailable or noisy). */
++    fun sendTyped(text: String) {
++        if (text.isBlank()) return
++        val lang = language
++        scope.launch { sendLine(text, lang, VoiceProtocol.Kind.MSG) }
++    }
++
++    fun sendSos() {
++        val lang = language
++        scope.launch { sendLine(lang.sosText, lang, VoiceProtocol.Kind.SOS) }
++    }
++
++    /**
++     * Feed every line received from the Bluetooth transport here. Returns true if it was a voice message
++     * (so the caller can keep it out of the plain chat list). Safe to call on the main thread.
++     */
++    fun onIncoming(line: String): Boolean {
++        if (!VoiceProtocol.isVoiceLine(line)) return false
++        val message = VoiceProtocol.decode(line)
++        if (message == null) {
++            addLog("Received a malformed voice message.")
++            return true
++        }
++        val urgent = message.kind == VoiceProtocol.Kind.SOS
++        val text = message.text.ifBlank { message.language.sosText }
++        addLog(
++            if (urgent) "SOS received: \"$text\""
++            else "Received (${message.language.displayName}): \"$text\""
++        )
++        scope.launch {
++            mainHandler.post { isSynthesizing = true }
++            try {
++                if (urgent) raiseAlert()
++                val result = tts.speak(text, message.language, urgent)
++                if (result.audioSeconds > 0f) {
++                    addLog(
++                        String.format(
++                            Locale.US,
++                            "%s: first audio in %d ms, %.1f s of speech synthesized in %d ms",
++                            result.engine, result.firstAudioMs, result.audioSeconds, result.synthesisMs
++                        )
++                    )
++                } else {
++                    addLog("Speaking with ${result.engine}")
++                }
++            } catch (t: Throwable) {
++                addLog("Could not speak the message: ${t.message ?: t.javaClass.simpleName}")
++            } finally {
++                mainHandler.post { isSynthesizing = false }
++            }
++        }
++        return true
++    }
++
++    fun stopSpeaking() = tts.stopPlayback()
++
++    /** Frees the large speech models (about 600 MB for STT plus 250-300 MB per voice). */
++    fun freeMemory() {
++        scope.launch {
++            stt.release()
++            tts.releaseVoices()
++            addLog("Models unloaded from memory.")
++        }
++    }
++
++    fun downloadSttModel(lang: VoiceLanguage) {
++        if (downloadStatus != null || !lang.sttSupported) return
++        downloadStatus = "Downloading ${lang.displayName} speech model... 0%"
++        scope.launch {
++            try {
++                ModelDownloader.downloadStt(paths, lang) { percent ->
++                    mainHandler.post { downloadStatus = "Downloading ${lang.displayName} speech model... $percent%" }
++                }
++                addLog("${lang.displayName} speech model downloaded.")
++            } catch (t: Throwable) {
++                addLog("Download failed: ${t.message ?: t.javaClass.simpleName}")
++            } finally {
++                mainHandler.post {
++                    downloadStatus = null
++                    refreshModelStatus()
++                }
++            }
++        }
++    }
++
++    fun shutdown() {
++        scope.cancel()
++        recorder.stop()
++        stt.release()
++        tts.shutdown()
++        player.shutdown()
++    }
++
++    // ---- Internals ------------------------------------------------------------------------------
++
++    private fun sendLine(text: String, lang: VoiceLanguage, kind: VoiceProtocol.Kind) {
++        val line = VoiceProtocol.encode(VoiceProtocol.VoiceMessage(lang, kind, text))
++        val send = sender
++        if (send == null || !isConnected()) {
++            addLog("Not connected. On the Transceiver tab: START RECEIVER on one phone, then connect from the other.")
++            return
++        }
++        send(line)
++        val bytes = line.toByteArray(Charsets.UTF_8).size
++        addLog(
++            if (kind == VoiceProtocol.Kind.SOS) "SOS sent ($bytes bytes over Bluetooth)"
++            else "Sent $bytes bytes over Bluetooth"
++        )
++    }
++
++    /** Loud alarm tone plus vibration for SOS messages. Runs on a background thread. */
++    private fun raiseAlert() {
++        try {
++            @Suppress("DEPRECATION")
++            val vibrator = appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
++            val pattern = longArrayOf(0, 400, 200, 400, 200, 400)
++            if (vibrator != null) {
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
++                } else {
++                    @Suppress("DEPRECATION")
++                    vibrator.vibrate(pattern, -1)
++                }
++            }
++        } catch (_: Throwable) {
++        }
++        try {
++            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
++            tone.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 1500)
++            Thread.sleep(1600)
++            tone.release()
++        } catch (_: Throwable) {
++        }
++    }
++
++    private fun addLog(message: String) {
++        val stamped = "${timeFormat.format(Date())}  $message"
++        mainHandler.post {
++            log.add(0, stamped)
++            if (log.size > MAX_LOG_LINES) log.removeAt(log.lastIndex)
++        }
++    }
++
++    companion object {
++        private const val MAX_LOG_LINES = 60
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/VoiceLanguage.kt b/app/src/main/java/com/itantra/transceiver/voice/VoiceLanguage.kt
+new file mode 100644
+index 0000000..f0ce68e
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/VoiceLanguage.kt
+@@ -0,0 +1,26 @@
++package com.itantra.transceiver.voice
++
++/**
++ * Languages supported by the voice bridge.
++ *
++ * STT: AI4Bharat IndicConformer INT8 (Hindi, Kannada) via sherpa-onnx.
++ * TTS: Piper VITS voices via sherpa-onnx (Hindi, English; Kannada once a packaged voice is provided),
++ *      with Android's built-in offline TextToSpeech as a fallback.
++ */
++enum class VoiceLanguage(
++    val code: String,
++    val displayName: String,
++    val localeTag: String,
++    val sosText: String,
++) {
++    HINDI("hi", "Hindi", "hi-IN", "मुझे मदद चाहिए। यह आपातकालीन संदेश है।"),
++    KANNADA("kn", "Kannada", "kn-IN", "ನನಗೆ ಸಹಾಯ ಬೇಕು. ಇದು ತುರ್ತು ಸಂದೇಶ."),
++    ENGLISH("en", "English", "en-US", "I need help. This is an emergency.");
++
++    /** Speech-to-text is only available for the Indic languages (IndicConformer). */
++    val sttSupported: Boolean get() = this != ENGLISH
++
++    companion object {
++        fun fromCode(code: String): VoiceLanguage? = entries.firstOrNull { it.code == code }
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/VoiceModelPaths.kt b/app/src/main/java/com/itantra/transceiver/voice/VoiceModelPaths.kt
+new file mode 100644
+index 0000000..f736a20
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/VoiceModelPaths.kt
+@@ -0,0 +1,50 @@
++package com.itantra.transceiver.voice
++
++import android.content.Context
++import java.io.File
++
++/**
++ * Where models live on the phone. We use the app's external files dir so models can be pushed with adb
++ * (see scripts/fetch_models.py) without root, and are removed automatically when the app is uninstalled:
++ *
++ *   /sdcard/Android/data/com.itantra.transceiver/files/models/
++ *     stt/<hi|kn>/model.int8.onnx + tokens.txt          (AI4Bharat IndicConformer INT8)
++ *     tts/vits-piper-hi_IN-rohan-medium/                (hi_IN-rohan-medium.onnx, tokens.txt, espeak-ng-data/)
++ *     tts/vits-piper-en_US-lessac-medium/
++ *     tts/vits-piper-kn_IN-google-medium/               (optional, needs packaging - see docs/RUNNING.md)
++ */
++class VoiceModelPaths(context: Context) {
++
++    val root: File = (context.getExternalFilesDir("models") ?: File(context.filesDir, "models"))
++
++    fun sttDir(lang: VoiceLanguage): File = File(root, "stt/${lang.code}")
++    fun sttModel(lang: VoiceLanguage): File = File(sttDir(lang), "model.int8.onnx")
++    fun sttTokens(lang: VoiceLanguage): File = File(sttDir(lang), "tokens.txt")
++
++    fun sttReady(lang: VoiceLanguage): Boolean =
++        lang.sttSupported &&
++            sttModel(lang).let { it.isFile && it.length() > MIN_STT_MODEL_BYTES } &&
++            sttTokens(lang).let { it.isFile && it.length() > 0 }
++
++    fun piperDir(lang: VoiceLanguage): File = File(
++        root,
++        when (lang) {
++            VoiceLanguage.HINDI -> "tts/vits-piper-hi_IN-rohan-medium"
++            VoiceLanguage.ENGLISH -> "tts/vits-piper-en_US-lessac-medium"
++            VoiceLanguage.KANNADA -> "tts/vits-piper-kn_IN-google-medium"
++        }
++    )
++
++    fun piperOnnx(lang: VoiceLanguage): File? =
++        piperDir(lang).listFiles { f -> f.isFile && f.extension == "onnx" }?.firstOrNull()
++
++    fun piperTokens(lang: VoiceLanguage): File = File(piperDir(lang), "tokens.txt")
++    fun piperDataDir(lang: VoiceLanguage): File = File(piperDir(lang), "espeak-ng-data")
++
++    fun piperReady(lang: VoiceLanguage): Boolean =
++        piperOnnx(lang) != null && piperTokens(lang).isFile && piperDataDir(lang).isDirectory
++
++    companion object {
++        private const val MIN_STT_MODEL_BYTES = 50_000_000L
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/VoiceProtocol.kt b/app/src/main/java/com/itantra/transceiver/voice/VoiceProtocol.kt
+new file mode 100644
+index 0000000..7489792
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/VoiceProtocol.kt
+@@ -0,0 +1,49 @@
++package com.itantra.transceiver.voice
++
++/**
++ * Tiny text protocol carried over the existing Bluetooth line transport.
++ *
++ *   V1|<lang>|<MSG|SOS>|<text>
++ *
++ * The transport already frames lines (RFCOMM newline / BLE chunk framer) and handles UTF-8, so a voice
++ * message is simply a text line. Only the text travels over the air (not audio), which is what keeps the
++ * payload tiny (typically < 300 bytes).
++ */
++object VoiceProtocol {
++    const val PREFIX = "V1|"
++    const val MAX_TEXT_CHARS = 400
++
++    enum class Kind { MSG, SOS }
++
++    data class VoiceMessage(
++        val language: VoiceLanguage,
++        val kind: Kind,
++        val text: String,
++    )
++
++    fun isVoiceLine(line: String): Boolean = line.startsWith(PREFIX)
++
++    fun sanitize(text: String): String =
++        text.replace('\r', ' ')
++            .replace('\n', ' ')
++            .replace('\u0002', ' ')
++            .trim()
++            .take(MAX_TEXT_CHARS)
++
++    fun encode(message: VoiceMessage): String {
++        val clean = sanitize(message.text)
++        return "$PREFIX${message.language.code}|${message.kind.name}|$clean"
++    }
++
++    /** Returns null if [line] is not a well-formed voice line. */
++    fun decode(line: String): VoiceMessage? {
++        if (!isVoiceLine(line)) return null
++        val parts = line.split('|', limit = 4)
++        if (parts.size < 4) return null
++        val language = VoiceLanguage.fromCode(parts[1]) ?: return null
++        val kind = Kind.entries.firstOrNull { it.name == parts[2] } ?: return null
++        val text = parts[3].trim()
++        if (kind == Kind.MSG && text.isEmpty()) return null
++        return VoiceMessage(language, kind, text)
++    }
++}
+diff --git a/app/src/main/java/com/itantra/transceiver/voice/VoiceScreen.kt b/app/src/main/java/com/itantra/transceiver/voice/VoiceScreen.kt
+new file mode 100644
+index 0000000..7213547
+--- /dev/null
++++ b/app/src/main/java/com/itantra/transceiver/voice/VoiceScreen.kt
+@@ -0,0 +1,189 @@
++package com.itantra.transceiver.voice
++
++import android.Manifest
++import android.content.pm.PackageManager
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.background
++import androidx.compose.foundation.gestures.detectTapGestures
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.Button
++import androidx.compose.material3.ButtonDefaults
++import androidx.compose.material3.FilterChip
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import androidx.core.content.ContextCompat
++
++/**
++ * "Voice" tab: hold the big button and speak; the other phone speaks the message aloud.
++ * Connect the two phones first on the Transceiver tab (START RECEIVER on one, connect from the other).
++ */
++@Composable
++fun VoiceScreen(
++    controller: VoiceController,
++    isConnected: Boolean,
++    connectionStatus: String,
++) {
++    val context = LocalContext.current
++    var hasMic by remember {
++        mutableStateOf(
++            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
++                PackageManager.PERMISSION_GRANTED
++        )
++    }
++    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
++        hasMic = it
++    }
++    var typed by remember { mutableStateOf("") }
++
++    LaunchedEffect(Unit) { controller.refreshModelStatus() }
++
++    val recording = controller.phase == VoiceController.Phase.RECORDING
++    val busy = controller.phase != VoiceController.Phase.IDLE && !recording
++
++    Column(
++        modifier = Modifier
++            .fillMaxSize()
++            .verticalScroll(rememberScrollState())
++            .padding(16.dp),
++        verticalArrangement = Arrangement.spacedBy(10.dp)
++    ) {
++        Text("Voice Bridge", style = MaterialTheme.typography.headlineSmall)
++        Text(
++            (if (isConnected) "Connected: " else "Not connected: ") + connectionStatus,
++            style = MaterialTheme.typography.bodyMedium
++        )
++
++        Text("Speak / receive language", style = MaterialTheme.typography.labelLarge)
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            VoiceLanguage.entries.forEach { lang ->
++                FilterChip(
++                    selected = controller.language == lang,
++                    onClick = { controller.selectLanguage(lang) },
++                    label = { Text(lang.displayName) }
++                )
++            }
++        }
++
++        // Push-to-talk
++        Box(
++            modifier = Modifier
++                .fillMaxWidth()
++                .height(110.dp)
++                .background(
++                    when {
++                        recording -> MaterialTheme.colorScheme.error
++                        busy -> MaterialTheme.colorScheme.secondary
++                        else -> MaterialTheme.colorScheme.primary
++                    },
++                    RoundedCornerShape(20.dp)
++                )
++                .pointerInput(hasMic, controller.language) {
++                    detectTapGestures(
++                        onPress = {
++                            if (!hasMic) {
++                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
++                            } else if (controller.startTalking()) {
++                                tryAwaitRelease()
++                                controller.stopAndSend()
++                            }
++                        }
++                    )
++                },
++            contentAlignment = Alignment.Center
++        ) {
++            Text(
++                text = when {
++                    !hasMic -> "Tap to allow microphone"
++                    recording -> "Listening..."
++                    busy -> controller.phase.label
++                    else -> "HOLD TO TALK"
++                },
++                color = MaterialTheme.colorScheme.onPrimary,
++                style = MaterialTheme.typography.titleLarge
++            )
++        }
++
++        if (controller.lastHeard.isNotBlank()) {
++            Text("You said: ${controller.lastHeard}", style = MaterialTheme.typography.bodyLarge)
++        }
++        if (controller.isSynthesizing) {
++            Text("Speaking incoming message...", style = MaterialTheme.typography.bodyMedium)
++        }
++
++        Button(
++            onClick = { controller.sendSos() },
++            modifier = Modifier.fillMaxWidth(),
++            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
++        ) {
++            Text("SEND SOS (alarm on the other phone)")
++        }
++
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
++            OutlinedTextField(
++                value = typed,
++                onValueChange = { typed = it },
++                label = { Text("Or type a message") },
++                modifier = Modifier.weight(1f),
++                maxLines = 3
++            )
++            Button(
++                onClick = {
++                    controller.sendTyped(typed)
++                    typed = ""
++                },
++                enabled = typed.isNotBlank()
++            ) { Text("Send") }
++        }
++
++        Text("Models on this phone", style = MaterialTheme.typography.labelLarge)
++        controller.modelStatus.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
++
++        val downloading = controller.downloadStatus
++        if (downloading != null) {
++            Text(downloading, style = MaterialTheme.typography.bodyMedium)
++        } else {
++            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                VoiceLanguage.entries.filter { it.sttSupported && !controller.paths.sttReady(it) }.forEach { lang ->
++                    OutlinedButton(onClick = { controller.downloadSttModel(lang) }) {
++                        Text("Download ${lang.displayName} STT (~190 MB)")
++                    }
++                }
++            }
++        }
++
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            OutlinedButton(onClick = { controller.stopSpeaking() }) { Text("Stop audio") }
++            OutlinedButton(onClick = { controller.freeMemory() }) { Text("Free memory") }
++        }
++
++        Text("Activity", style = MaterialTheme.typography.labelLarge)
++        if (controller.log.isEmpty()) {
++            Text("Nothing yet.", style = MaterialTheme.typography.bodySmall)
++        }
++        controller.log.take(30).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
++    }
++}
+diff --git a/app/src/test/java/com/itantra/transceiver/voice/TextNormalizerTest.kt b/app/src/test/java/com/itantra/transceiver/voice/TextNormalizerTest.kt
+new file mode 100644
+index 0000000..b0ade27
+--- /dev/null
++++ b/app/src/test/java/com/itantra/transceiver/voice/TextNormalizerTest.kt
+@@ -0,0 +1,41 @@
++package com.itantra.transceiver.voice
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class TextNormalizerTest {
++
++    @Test
++    fun indicDigitsBecomeAscii() {
++        assertEquals("7 बजे 45 मिनट", TextNormalizer.normalizeForTts("७ बजे ४५ मिनट"))
++        assertEquals("123", TextNormalizer.normalizeForTts("೧೨೩"))
++    }
++
++    @Test
++    fun whitespaceIsCollapsed() {
++        assertEquals("a b c", TextNormalizer.normalizeForTts("  a   b \n c "))
++    }
++
++    @Test
++    fun blankTextGivesNoChunks() {
++        assertTrue(TextNormalizer.splitForTts("   ").isEmpty())
++    }
++
++    @Test
++    fun splitsOnSentenceEndsIncludingDanda() {
++        assertEquals(
++            listOf("Hello there.", "How are you?", "Fine!"),
++            TextNormalizer.splitForTts("Hello there. How are you? Fine!")
++        )
++        assertEquals(2, TextNormalizer.splitForTts("मैं ठीक हूँ। आप कैसे हैं।").size)
++    }
++
++    @Test
++    fun longSentencesAreSplitWithoutLosingWords() {
++        val long = "word ".repeat(100).trim()
++        val chunks = TextNormalizer.splitForTts(long, 60)
++        assertTrue(chunks.all { it.length <= 60 })
++        assertEquals(long, chunks.joinToString(" "))
++    }
++}
+diff --git a/app/src/test/java/com/itantra/transceiver/voice/VoiceProtocolTest.kt b/app/src/test/java/com/itantra/transceiver/voice/VoiceProtocolTest.kt
+new file mode 100644
+index 0000000..3ffdd4d
+--- /dev/null
++++ b/app/src/test/java/com/itantra/transceiver/voice/VoiceProtocolTest.kt
+@@ -0,0 +1,46 @@
++package com.itantra.transceiver.voice
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class VoiceProtocolTest {
++
++    @Test
++    fun roundTripKeepsHindiTextAndPipes() {
++        val original = VoiceProtocol.VoiceMessage(VoiceLanguage.HINDI, VoiceProtocol.Kind.MSG, "नमस्ते | दोस्त\nकैसे हो")
++        val line = VoiceProtocol.encode(original)
++
++        assertTrue(line.startsWith("V1|hi|MSG|"))
++        assertFalse(line.contains('\n'))
++        val decoded = VoiceProtocol.decode(line)
++        assertNotNull(decoded)
++        assertEquals(VoiceLanguage.HINDI, decoded!!.language)
++        assertEquals("नमस्ते | दोस्त कैसे हो", decoded.text)
++    }
++
++    @Test
++    fun sosMayHaveEmptyTextButMessageMayNot() {
++        assertEquals(VoiceProtocol.Kind.SOS, VoiceProtocol.decode("V1|kn|SOS|")?.kind)
++        assertNull(VoiceProtocol.decode("V1|kn|MSG|   "))
++    }
++
++    @Test
++    fun rejectsMalformedLines() {
++        assertNull(VoiceProtocol.decode("hello"))
++        assertNull(VoiceProtocol.decode("V1|xx|MSG|hi"))
++        assertNull(VoiceProtocol.decode("V1|hi|FOO|hi"))
++        assertNull(VoiceProtocol.decode("V1|hi|MSG"))
++    }
++
++    @Test
++    fun longTextIsTruncated() {
++        val line = VoiceProtocol.encode(
++            VoiceProtocol.VoiceMessage(VoiceLanguage.ENGLISH, VoiceProtocol.Kind.MSG, "a".repeat(1000))
++        )
++        assertTrue(line.length <= "V1|en|MSG|".length + VoiceProtocol.MAX_TEXT_CHARS)
++    }
++}
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+new file mode 100644
+index 0000000..fef914a
+--- /dev/null
++++ b/docs/ARCHITECTURE.md
+@@ -0,0 +1,33 @@
++# Architecture
++
++```mermaid
++flowchart LR
++  subgraph A[Phone A - speaker]
++    MIC[Microphone 16 kHz] --> REC[AudioRecorder]
++    REC --> STT[SttEngine<br/>IndicConformer INT8<br/>sherpa-onnx]
++    STT --> PROTO_A["VoiceProtocol.encode<br/>V1 | lang | MSG | text"]
++  end
++  PROTO_A -->|"text only (~100-300 B)<br/>RFCOMM or BLE<br/>chunk + ACK + retry + CRC32"| PROTO_B
++  subgraph B[Phone B - listener]
++    PROTO_B["VoiceProtocol.decode"] --> NORM[TextNormalizer<br/>digits + sentence split]
++    NORM --> TTS[TtsManager<br/>Piper VITS via sherpa-onnx<br/>fallback: Android TTS]
++    TTS --> PLAY[AudioPlayer<br/>AudioTrack]
++    PROTO_B -. SOS .-> ALERT[Alarm tone + vibration]
++  end
++```
++
++| Layer | Code | Origin |
++|---|---|---|
++| Bluetooth transport (RFCOMM + BLE, chunking, ACK, CRC32) | `app/.../transceiver/Bluetooth*.kt`, `BleManager.kt`, `TestProtocol.kt` | Bluetooth teammate |
++| STT benchmark + model selection | `modules/offline-stt-benchmark` | STT teammate |
++| TTS benchmark | Piper/VITS report | TTS teammate |
++| Voice Bridge (this layer) | `app/.../transceiver/voice/` | integration |
++
++Design choices
++
++* **Only text crosses Bluetooth.** A Hindi sentence is about 120 bytes on the wire, versus tens of KB for audio.
++* **The voice layer is transport-agnostic.** It only needs `sendMessage(String)` and `onMessageReceived(String)`
++  from the existing `BluetoothTransport` interface, so RFCOMM and BLE both work unchanged.
++* **Models are side-loaded** (adb or one-time download) and live in the app's external files directory.
++* **Piper first, Android TTS second**, so the demo still speaks if a voice is missing.
++* **Sentence chunking:** the first sentence starts playing while later ones are still being synthesized.
+diff --git a/docs/RUNNING.md b/docs/RUNNING.md
+new file mode 100644
+index 0000000..850cabf
+--- /dev/null
++++ b/docs/RUNNING.md
+@@ -0,0 +1,90 @@
++# Running the iTantra Voice Bridge
++
++**What it does:** hold a button and speak Hindi or Kannada on phone A. Phone A transcribes it offline
++(AI4Bharat IndicConformer INT8), sends only the *text* over Bluetooth (RFCOMM or BLE, using the existing
++transport with chunking/ACK/CRC), and phone B speaks it aloud offline (Piper TTS). An SOS button sends an
++alarm + spoken emergency message.
++
++Everything below was written against the real sherpa-onnx 1.13.8 API, but **the app has not yet been run on
++a phone**. Follow the checklist in section 5 and fix what you find; it is ordered so the riskiest parts fail first.
++
++## 1. One-time setup
++
++1. Android Studio (latest stable), JDK 17+ (the repo already has a Gradle JVM toolchain file).
++2. Two Android phones (Android 7+; arm64), USB debugging on, Bluetooth on.
++3. Open the repo root in Android Studio. The first Gradle sync downloads `sherpa-onnx-1.13.8.aar`
++   (~50 MB, SHA-256 verified) into `app/libs/`. If the download fails, put that file there manually.
++
++## 2. Models (about 130 MB for voices + 190 MB per speech language)
++
++Option A, from your laptop (recommended):
++
++```bash
++python scripts/fetch_models.py          # downloads and `adb push`es to the connected phone
++python scripts/fetch_models.py --only tts   # just the voices
++```
++
++Repeat with the second phone connected (or copy the `models_cache/models` folders by hand).
++
++Option B, in the app: Voice tab > **Download Hindi/Kannada STT** (needs internet once, ~190 MB each).
++The Piper voices still come from the script (they are tar.bz2 archives).
++
++Models end up in `/sdcard/Android/data/com.itantra.transceiver/files/models/` (removed on uninstall).
++
++| Language | Speech input (STT) | Voice output (TTS) |
++|---|---|---|
++| Hindi | IndicConformer INT8 | Piper `hi_IN-rohan-medium` |
++| Kannada | IndicConformer INT8 | Android system voice, unless a packaged Piper voice is added (below) |
++| English | n/a (type instead) | Piper `en_US-lessac-medium` |
++
++If a Piper voice is missing the app automatically falls back to Android's built-in text-to-speech, which
++works offline only if that language's voice is installed (Settings > System > Language > Text-to-speech).
++
++**Kannada Piper voice:** the TTS benchmark found an official voice (`kn_IN-google-medium`) that needs manual
++packaging for sherpa-onnx (tokens file + metadata). Ask the TTS teammate to package it; put the result in
++`models/tts/vits-piper-kn_IN-google-medium/` with the same layout as the Hindi folder
++(`*.onnx`, `tokens.txt`, `espeak-ng-data/`) and the app will use it automatically.
++
++## 3. Build and install
++
++```bash
++./gradlew :app:testDebugUnitTest      # logic tests (protocol, text normalisation)
++./gradlew :app:installDebug           # on each phone
++```
++
++## 4. Demo flow
++
++1. Open the app on both phones. **Transceiver** tab: on phone B press START RECEIVER; on phone A pick
++   phone B (pair it in Android settings first for RFCOMM) and connect.
++2. Both phones: **Voice** tab, pick the same language chip.
++3. Phone A: hold HOLD TO TALK, say a short sentence, release. Watch the Activity log: STT time, bytes sent.
++4. Phone B speaks it. The log shows time to first audio.
++5. Phone A: SEND SOS. Phone B vibrates, plays an alarm tone, then speaks the emergency message.
++
++Keep the app in the foreground on both phones (there is no background service yet).
++
++## 5. First-run checklist (do in this order)
++
++1. App launches, Voice tab shows model status lines. (Fails here? Check `adb logcat | grep -i sherpa`.)
++2. Typed message: phone A types "hello" with English selected, phone B speaks it. Proves transport + TTS.
++3. Hindi typed message. Proves Piper Hindi.
++4. Push-to-talk Hindi. Proves mic + STT (first use loads the model; expect a few seconds once).
++5. Kannada speech, then SOS.
++6. Switch RFCOMM to BLE and repeat 2 and 4.
++7. Try both phones talking, then screen off during a message (does it still arrive?).
++
++## 6. Known limitations (be upfront about these in the report)
++
++* **Untested on hardware** at the time of writing; expect small fixes.
++* **sherpa-onnx is pinned to 1.13.8.** Version 2.0.x (used by the STT benchmark module) ignores the Piper
++  data dir, so Piper voices cannot phonemize there. The STT code is identical on both versions, but the
++  IndicConformer INT8 models were benchmarked on 2.0.4: re-check STT accuracy/speed on 1.13.8 once.
++* **Memory:** STT peaks near 600 MB, each Piper voice 250-300 MB. A 4 GB phone may need the "Free memory" button.
++* **STT accuracy:** the benchmark measured one clip per language (Hindi used synthetic audio). Do not quote
++  91.67% / 86.67% as a general accuracy figure; run the larger test first.
++* **No translation:** the receiver speaks in the sender's language. (No offline machine translation yet.)
++* **SOS alarm:** uses the alarm audio stream, which most phones allow through normal Do-Not-Disturb;
++  it is not a guaranteed override on every device, and "silent / alarms-only" modes can still block it.
++* **Not built yet** (from the original proposal): VAD hands-free mode, wake-word, FEC/Protobuf packet format,
++  languages beyond Hindi/Kannada/English. The Bluetooth layer's own ACK/retry/CRC is in place.
++* **INTERNET permission** exists only for the optional in-app model download; remove it to be strictly offline.
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index 83796b9..de58e2b 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -8,6 +8,7 @@ lifecycleRuntimeKtx = "2.6.1"
+ activityCompose = "1.8.0"
+ kotlin = "2.2.10"
+ composeBom = "2026.02.01"
++kotlinxCoroutines = "1.8.1"
+ 
+ [libraries]
+ androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+@@ -24,6 +25,7 @@ androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "u
+ androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
+ androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+ androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
++kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
+ 
+ [plugins]
+ android-application = { id = "com.android.application", version.ref = "agp" }
+diff --git a/scripts/fetch_models.py b/scripts/fetch_models.py
+new file mode 100644
+index 0000000..d49889b
+--- /dev/null
++++ b/scripts/fetch_models.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python3
++"""
++Download the offline speech models and (optionally) push them to a USB-connected Android phone.
++
++  python scripts/fetch_models.py                 # download + adb push (phone connected, USB debugging on)
++  python scripts/fetch_models.py --no-push       # only download into ./models_cache
++  python scripts/fetch_models.py --only tts      # only the Piper voices (~130 MB)
++  python scripts/fetch_models.py --only stt      # only IndicConformer INT8 (~380 MB for hi + kn)
++
++Run the iTantra app once first (so Android creates its data folder), or just let this script create it.
++Requires: Python 3.8+, and `adb` on PATH for the push step.
++"""
++import argparse
++import os
++import subprocess
++import sys
++import tarfile
++import urllib.request
++
++PACKAGE = "com.itantra.transceiver"
++DEVICE_ROOT = f"/sdcard/Android/data/{PACKAGE}/files/models"
++
++# Same source as modules/offline-stt-benchmark (ModelSpec.kt, INDIC_CONFORMER_INT8).
++HF_STT = "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx/resolve/main"
++STT_LANGS = ["hi", "kn"]
++
++# Pre-packaged Piper voices published by sherpa-onnx (the voices benchmarked by the TTS teammate).
++GH_TTS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
++TTS_VOICES = ["vits-piper-hi_IN-rohan-medium", "vits-piper-en_US-lessac-medium"]
++
++
++def download(url, dest):
++    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
++        print(f"  already have {os.path.basename(dest)}")
++        return
++    os.makedirs(os.path.dirname(dest), exist_ok=True)
++    part = dest + ".part"
++    print(f"  downloading {url}")
++    with urllib.request.urlopen(url) as resp, open(part, "wb") as out:
++        total = int(resp.headers.get("Content-Length") or 0)
++        done = 0
++        last = -1
++        while True:
++            block = resp.read(1 << 20)
++            if not block:
++                break
++            out.write(block)
++            done += len(block)
++            if total:
++                pct = done * 100 // total
++                if pct != last and pct % 5 == 0:
++                    print(f"    {pct}%", end="\r", flush=True)
++                    last = pct
++    os.replace(part, dest)
++    print(f"    saved {os.path.basename(dest)} ({os.path.getsize(dest) / 1e6:.0f} MB)")
++
++
++def safe_extract(tar_path, target_dir):
++    target_dir = os.path.abspath(target_dir)
++    with tarfile.open(tar_path, "r:*") as tar:
++        for member in tar.getmembers():
++            path = os.path.abspath(os.path.join(target_dir, member.name))
++            if not path.startswith(target_dir + os.sep) and path != target_dir:
++                raise RuntimeError(f"Refusing to extract unsafe path: {member.name}")
++        tar.extractall(target_dir)
++
++
++def fetch_stt(models_dir, cache_dir):
++    print("Speech-to-text (IndicConformer INT8)")
++    tokens = os.path.join(cache_dir, "downloads", "stt_tokens.txt")
++    download(f"{HF_STT}/tokens.txt", tokens)
++    for lang in STT_LANGS:
++        lang_dir = os.path.join(models_dir, "stt", lang)
++        os.makedirs(lang_dir, exist_ok=True)
++        download(f"{HF_STT}/{lang}/model.int8.onnx", os.path.join(lang_dir, "model.int8.onnx"))
++        with open(tokens, "rb") as src, open(os.path.join(lang_dir, "tokens.txt"), "wb") as dst:
++            dst.write(src.read())
++
++
++def fetch_tts(models_dir, cache_dir):
++    print("Text-to-speech (Piper voices)")
++    for name in TTS_VOICES:
++        target = os.path.join(models_dir, "tts", name)
++        if os.path.isdir(os.path.join(target, "espeak-ng-data")):
++            print(f"  already extracted {name}")
++            continue
++        archive = os.path.join(cache_dir, "downloads", f"{name}.tar.bz2")
++        download(f"{GH_TTS}/{name}.tar.bz2", archive)
++        safe_extract(archive, os.path.join(models_dir, "tts"))
++        print(f"  extracted {name}")
++
++
++def adb(*args, check=True):
++    return subprocess.run(["adb", *args], check=check)
++
++
++def push(models_dir, subdirs):
++    print(f"Pushing to {DEVICE_ROOT} (this can take a few minutes)")
++    adb("shell", "mkdir", "-p", DEVICE_ROOT)
++    for sub in subdirs:
++        local = os.path.join(models_dir, sub)
++        if os.path.isdir(local):
++            adb("push", local, DEVICE_ROOT + "/")
++    print("Done. Open the app > Voice tab > the model status lines should show 'ready'.")
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("--cache", default="models_cache", help="local download folder (default: ./models_cache)")
++    ap.add_argument("--only", choices=["stt", "tts"], help="fetch only speech-to-text or only text-to-speech")
++    ap.add_argument("--no-push", action="store_true", help="download only, do not adb push")
++    args = ap.parse_args()
++
++    models_dir = os.path.join(args.cache, "models")
++    os.makedirs(models_dir, exist_ok=True)
++    subdirs = []
++    if args.only in (None, "stt"):
++        fetch_stt(models_dir, args.cache)
++        subdirs.append("stt")
++    if args.only in (None, "tts"):
++        fetch_tts(models_dir, args.cache)
++        subdirs.append("tts")
++
++    if args.no_push:
++        print(f"Models are in {models_dir}. Push later with:  adb push {models_dir}/<stt|tts> {DEVICE_ROOT}/")
++        return
++    try:
++        push(models_dir, subdirs)
++    except FileNotFoundError:
++        sys.exit("adb not found. Install Android platform-tools, or re-run with --no-push and copy the files manually.")
++    except subprocess.CalledProcessError as exc:
++        sys.exit(f"adb failed ({exc}). Is the phone connected with USB debugging enabled? (adb devices)")
++
++
++if __name__ == "__main__":
++    main()

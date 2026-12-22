@@ -1,0 +1,189 @@
+package com.itantra.transceiver.voice
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+
+/**
+ * "Voice" tab: hold the big button and speak; the other phone speaks the message aloud.
+ * Connect the two phones first on the Transceiver tab (START RECEIVER on one, connect from the other).
+ */
+@Composable
+fun VoiceScreen(
+    controller: VoiceController,
+    isConnected: Boolean,
+    connectionStatus: String,
+) {
+    val context = LocalContext.current
+    var hasMic by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasMic = it
+    }
+    var typed by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) { controller.refreshModelStatus() }
+
+    val recording = controller.phase == VoiceController.Phase.RECORDING
+    val busy = controller.phase != VoiceController.Phase.IDLE && !recording
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Voice Bridge", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            (if (isConnected) "Connected: " else "Not connected: ") + connectionStatus,
+            style = MaterialTheme.typography.bodyMedium
+        )
+
+        Text("Speak / receive language", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VoiceLanguage.entries.forEach { lang ->
+                FilterChip(
+                    selected = controller.language == lang,
+                    onClick = { controller.selectLanguage(lang) },
+                    label = { Text(lang.displayName) }
+                )
+            }
+        }
+
+        // Push-to-talk
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(110.dp)
+                .background(
+                    when {
+                        recording -> MaterialTheme.colorScheme.error
+                        busy -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.primary
+                    },
+                    RoundedCornerShape(20.dp)
+                )
+                .pointerInput(hasMic, controller.language) {
+                    detectTapGestures(
+                        onPress = {
+                            if (!hasMic) {
+                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else if (controller.startTalking()) {
+                                tryAwaitRelease()
+                                controller.stopAndSend()
+                            }
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = when {
+                    !hasMic -> "Tap to allow microphone"
+                    recording -> "Listening..."
+                    busy -> controller.phase.label
+                    else -> "HOLD TO TALK"
+                },
+                color = MaterialTheme.colorScheme.onPrimary,
+                style = MaterialTheme.typography.titleLarge
+            )
+        }
+
+        if (controller.lastHeard.isNotBlank()) {
+            Text("You said: ${controller.lastHeard}", style = MaterialTheme.typography.bodyLarge)
+        }
+        if (controller.isSynthesizing) {
+            Text("Speaking incoming message...", style = MaterialTheme.typography.bodyMedium)
+        }
+
+        Button(
+            onClick = { controller.sendSos() },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+        ) {
+            Text("SEND SOS (alarm on the other phone)")
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it },
+                label = { Text("Or type a message") },
+                modifier = Modifier.weight(1f),
+                maxLines = 3
+            )
+            Button(
+                onClick = {
+                    controller.sendTyped(typed)
+                    typed = ""
+                },
+                enabled = typed.isNotBlank()
+            ) { Text("Send") }
+        }
+
+        Text("Models on this phone", style = MaterialTheme.typography.labelLarge)
+        controller.modelStatus.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+        val downloading = controller.downloadStatus
+        if (downloading != null) {
+            Text(downloading, style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceLanguage.entries.filter { it.sttSupported && !controller.paths.sttReady(it) }.forEach { lang ->
+                    OutlinedButton(onClick = { controller.downloadSttModel(lang) }) {
+                        Text("Download ${lang.displayName} STT (~190 MB)")
+                    }
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { controller.stopSpeaking() }) { Text("Stop audio") }
+            OutlinedButton(onClick = { controller.freeMemory() }) { Text("Free memory") }
+        }
+
+        Text("Activity", style = MaterialTheme.typography.labelLarge)
+        if (controller.log.isEmpty()) {
+            Text("Nothing yet.", style = MaterialTheme.typography.bodySmall)
+        }
+        controller.log.take(30).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
