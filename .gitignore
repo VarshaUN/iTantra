@@ -13,9 +13,3 @@
 .externalNativeBuild
 .cxx
 local.properties
-
-# Voice Bridge: downloaded native library and model cache (never commit these)
-app/libs/
-models_cache/
-*.onnx
-*.tar.bz2

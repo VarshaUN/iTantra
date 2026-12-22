@@ -8,7 +8,10 @@ lifecycleRuntimeKtx = "2.6.1"
 activityCompose = "1.8.0"
 kotlin = "2.2.10"
 composeBom = "2026.02.01"
+<<<<<<< HEAD
 kotlinxCoroutines = "1.8.1"
+=======
+>>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -25,7 +28,10 @@ androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "u
 androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+<<<<<<< HEAD
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
+=======
+>>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

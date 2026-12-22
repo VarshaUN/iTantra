@@ -34,6 +34,7 @@
     <uses-permission
         android:name="android.permission.BLUETOOTH_ADVERTISE" />
 
+<<<<<<< HEAD
     <!-- Voice Bridge: microphone for push-to-talk, vibration for SOS alerts. -->
     <uses-feature
         android:name="android.hardware.microphone"
@@ -55,6 +56,10 @@
 
     <application
         android:allowBackup="false"
+=======
+    <application
+        android:allowBackup="true"
+>>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"

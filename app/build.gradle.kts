@@ -1,11 +1,15 @@
+<<<<<<< HEAD
 import java.net.URL
 import java.security.MessageDigest
 
+=======
+>>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
 
+<<<<<<< HEAD
 // ---- sherpa-onnx (offline STT + TTS) ---------------------------------------------------------------
 // 1.13.8 is deliberately pinned: it still bundles espeak-ng, which Piper voices need for phonemization.
 // sherpa-onnx >= 2.0.0 ignores the VITS data dir (the app then cannot speak Piper voices), see docs/RUNNING.md.
@@ -49,6 +53,8 @@ val downloadSherpaOnnx by tasks.registering {
 
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(downloadSherpaOnnx) }
 
+=======
+>>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
 android {
     namespace = "com.itantra.transceiver"
     compileSdk {
@@ -63,11 +69,14 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+<<<<<<< HEAD
 
         // Real phones only (keeps the APK ~35 MB smaller). Add "x86_64" here to use an emulator.
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+=======
+>>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
     }
 
     buildTypes {
@@ -95,8 +104,11 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+<<<<<<< HEAD
     implementation(files(sherpaOnnxAar) { builtBy(downloadSherpaOnnx) })
     implementation(libs.kotlinx.coroutines.android)
+=======
+>>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
