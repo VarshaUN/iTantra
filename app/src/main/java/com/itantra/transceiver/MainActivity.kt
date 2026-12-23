@@ -49,12 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.itantra.transceiver.ui.theme.ITantraTheme
-<<<<<<< HEAD
 import com.itantra.transceiver.voice.VoiceController
 import com.itantra.transceiver.voice.VoiceProtocol
 import com.itantra.transceiver.voice.VoiceScreen
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -112,10 +109,7 @@ fun BluetoothScreen() {
     val rfcommManager = remember { BluetoothManager(context) }
     val bleManager = remember { BleManager(context) }
     val batteryMonitor = remember { BatteryMonitor(context) }
-<<<<<<< HEAD
     val voiceController = remember { VoiceController(context.applicationContext) }
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
 
     var transportMode by rememberSaveable { mutableStateOf(TransportMode.RFCOMM) }
     val activeTransport: BluetoothTransport =
@@ -422,11 +416,8 @@ fun BluetoothScreen() {
 
     DisposableEffect(transportMode, rfcommManager, bleManager, testLabController) {
         val current = if (transportMode == TransportMode.RFCOMM) rfcommManager else bleManager
-<<<<<<< HEAD
         voiceController.sender = { line -> current.sendMessage(line) }
         voiceController.isConnected = { current.getConnectionState() == TransportConnectionState.CONNECTED }
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
         current.setAckListener { ack ->
             testLabController.onAckReceived(ack)
         }
@@ -446,19 +437,13 @@ fun BluetoothScreen() {
             }
 
             override fun onMessageReceived(message: String) {
-<<<<<<< HEAD
                 // Voice Bridge messages are spoken aloud instead of shown in the chat list.
                 if (voiceController.onIncoming(message)) return
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
                 messages.add(ChatMessage(isOutgoing = false, text = message))
             }
 
             override fun onMessageSent(message: String) {
-<<<<<<< HEAD
                 if (VoiceProtocol.isVoiceLine(message)) return
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
                 messages.add(ChatMessage(isOutgoing = true, text = message))
             }
 
@@ -477,10 +462,7 @@ fun BluetoothScreen() {
     DisposableEffect(Unit) {
         onDispose {
             testLabController.shutdown()
-<<<<<<< HEAD
             voiceController.shutdown()
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
             rfcommManager.shutdown()
             bleManager.shutdown()
             exportExecutor.shutdown()
@@ -529,14 +511,11 @@ fun BluetoothScreen() {
                     },
                     text = { Text("Bluetooth Test Lab") }
                 )
-<<<<<<< HEAD
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
                     text = { Text("Voice") }
                 )
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
             }
 
             if (selectedTab == 0) {
@@ -801,15 +780,12 @@ fun BluetoothScreen() {
                         }
                     }
                 }
-<<<<<<< HEAD
             } else if (selectedTab == 2) {
                 VoiceScreen(
                     controller = voiceController,
                     isConnected = connectionState == TransportConnectionState.CONNECTED,
                     connectionStatus = status
                 )
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
             } else {
                 TestLabScreen(
                     transportMode = transportMode,

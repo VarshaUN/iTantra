@@ -43,4 +43,14 @@ class VoiceProtocolTest {
         )
         assertTrue(line.length <= "V1|en|MSG|".length + VoiceProtocol.MAX_TEXT_CHARS)
     }
+
+    @Test
+    fun supportsAllIndicTtsLanguages() {
+        for (lang in listOf(VoiceLanguage.MARATHI, VoiceLanguage.TAMIL, VoiceLanguage.TELUGU, VoiceLanguage.ODIA)) {
+            val encoded = VoiceProtocol.encode(VoiceProtocol.VoiceMessage(lang, VoiceProtocol.Kind.MSG, "test"))
+            val decoded = VoiceProtocol.decode(encoded)
+            assertNotNull(decoded)
+            assertEquals(lang, decoded!!.language)
+        }
+    }
 }

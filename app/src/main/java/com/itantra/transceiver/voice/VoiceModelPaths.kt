@@ -9,9 +9,13 @@ import java.io.File
  *
  *   /sdcard/Android/data/com.itantra.transceiver/files/models/
  *     stt/<hi|kn>/model.int8.onnx + tokens.txt          (AI4Bharat IndicConformer INT8)
- *     tts/vits-piper-hi_IN-rohan-medium/                (hi_IN-rohan-medium.onnx, tokens.txt, espeak-ng-data/)
+ *     tts/vits-piper-hi_IN-rohan-medium/                (*.onnx, tokens.txt, espeak-ng-data/)
  *     tts/vits-piper-en_US-lessac-medium/
- *     tts/vits-piper-kn_IN-google-medium/               (optional, needs packaging - see docs/RUNNING.md)
+ *     tts/vits-piper-kn_IN-google-medium/               (packaged via scripts/package_piper_voice.py)
+ *     tts/vits-piper-mr_IN-google-medium/
+ *     tts/vits-piper-ta_IN-google-medium/
+ *     tts/vits-piper-te_IN-maya-medium/
+ *     tts/vits-mms-ory/                                 (mms-tts-ory.onnx, tokens.txt; no espeak-ng-data)
  */
 class VoiceModelPaths(context: Context) {
 
@@ -30,8 +34,12 @@ class VoiceModelPaths(context: Context) {
         root,
         when (lang) {
             VoiceLanguage.HINDI -> "tts/vits-piper-hi_IN-rohan-medium"
-            VoiceLanguage.ENGLISH -> "tts/vits-piper-en_US-lessac-medium"
             VoiceLanguage.KANNADA -> "tts/vits-piper-kn_IN-google-medium"
+            VoiceLanguage.MARATHI -> "tts/vits-piper-mr_IN-google-medium"
+            VoiceLanguage.TAMIL -> "tts/vits-piper-ta_IN-google-medium"
+            VoiceLanguage.TELUGU -> "tts/vits-piper-te_IN-maya-medium"
+            VoiceLanguage.ODIA -> "tts/vits-mms-ory"
+            VoiceLanguage.ENGLISH -> "tts/vits-piper-en_US-lessac-medium"
         }
     )
 
@@ -39,10 +47,14 @@ class VoiceModelPaths(context: Context) {
         piperDir(lang).listFiles { f -> f.isFile && f.extension == "onnx" }?.firstOrNull()
 
     fun piperTokens(lang: VoiceLanguage): File = File(piperDir(lang), "tokens.txt")
-    fun piperDataDir(lang: VoiceLanguage): File = File(piperDir(lang), "espeak-ng-data")
+
+    fun piperDataDir(lang: VoiceLanguage): File? =
+        if (lang.usesEspeak) File(piperDir(lang), "espeak-ng-data") else null
 
     fun piperReady(lang: VoiceLanguage): Boolean =
-        piperOnnx(lang) != null && piperTokens(lang).isFile && piperDataDir(lang).isDirectory
+        piperOnnx(lang) != null &&
+            piperTokens(lang).isFile &&
+            (!lang.usesEspeak || piperDataDir(lang)?.isDirectory == true)
 
     companion object {
         private const val MIN_STT_MODEL_BYTES = 50_000_000L

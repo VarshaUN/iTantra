@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +43,7 @@ import androidx.core.content.ContextCompat
  * "Voice" tab: hold the big button and speak; the other phone speaks the message aloud.
  * Connect the two phones first on the Transceiver tab (START RECEIVER on one, connect from the other).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceScreen(
     controller: VoiceController,
@@ -78,7 +81,10 @@ fun VoiceScreen(
         )
 
         Text("Speak / receive language", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             VoiceLanguage.entries.forEach { lang ->
                 FilterChip(
                     selected = controller.language == lang,
