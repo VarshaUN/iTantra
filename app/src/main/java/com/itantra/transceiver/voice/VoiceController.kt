@@ -69,6 +69,18 @@ class VoiceController(context: Context) {
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
+    init {
+        // Load the default TTS voice once at startup so the first incoming message avoids model-load delay.
+        scope.launch {
+            runCatching {
+                val loadMs = tts.preload(language)
+                if (loadMs > 0) {
+                    addLog("Preloaded ${language.engineLabel} (${language.displayName}) in $loadMs ms")
+                }
+            }
+        }
+    }
+
     // ---- Public actions -------------------------------------------------------------------------
 
     fun refreshModelStatus() {
@@ -79,7 +91,7 @@ class VoiceController(context: Context) {
                 else -> "speech input: MODEL MISSING"
             }
             val output = if (paths.piperReady(lang)) {
-                "voice output: Piper (offline)"
+                "voice output: ${lang.engineLabel} (offline)"
             } else {
                 "voice output: Android voice (fallback)"
             }
@@ -90,7 +102,14 @@ class VoiceController(context: Context) {
     fun selectLanguage(lang: VoiceLanguage) {
         language = lang
         refreshModelStatus()
-        scope.launch { runCatching { tts.preload(lang) } }
+        scope.launch {
+            runCatching {
+                val loadMs = tts.preload(lang)
+                if (loadMs > 0) {
+                    addLog("Loaded ${lang.engineLabel} (${lang.displayName}) in $loadMs ms")
+                }
+            }
+        }
     }
 
     /** Called when the push-to-talk button is pressed. The UI must hold RECORD_AUDIO permission. */
@@ -186,11 +205,12 @@ class VoiceController(context: Context) {
                 if (urgent) raiseAlert()
                 val result = tts.speak(text, message.language, urgent)
                 if (result.audioSeconds > 0f) {
+                    val loadNote = if (result.loadMs > 0) " (+ ${result.loadMs} ms load)" else ""
                     addLog(
                         String.format(
                             Locale.US,
-                            "%s: first audio in %d ms, %.1f s of speech synthesized in %d ms",
-                            result.engine, result.firstAudioMs, result.audioSeconds, result.synthesisMs
+                            "%s: first audio in %d ms%s, %.1f s of speech synthesized in %d ms",
+                            result.engine, result.firstAudioMs, loadNote, result.audioSeconds, result.synthesisMs
                         )
                     )
                 } else {

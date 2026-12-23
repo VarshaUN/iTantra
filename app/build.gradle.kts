@@ -1,60 +1,78 @@
-<<<<<<< HEAD
-import java.net.URL
+import java.net.URI
 import java.security.MessageDigest
 
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
 
-<<<<<<< HEAD
 // ---- sherpa-onnx (offline STT + TTS) ---------------------------------------------------------------
 // 1.13.8 is deliberately pinned: it still bundles espeak-ng, which Piper voices need for phonemization.
 // sherpa-onnx >= 2.0.0 ignores the VITS data dir (the app then cannot speak Piper voices), see docs/RUNNING.md.
 val sherpaOnnxVersion = "1.13.8"
 val sherpaOnnxSha256 = "633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96"
-val sherpaOnnxAar = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaOnnxVersion.aar").asFile
+val sherpaOnnxAar = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaOnnxVersion.aar")
 
-fun sha256Of(file: File): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    file.inputStream().use { input ->
-        val buffer = ByteArray(1 shl 16)
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            digest.update(buffer, 0, n)
-        }
-    }
-    return digest.digest().joinToString("") { "%02x".format(it) }
-}
+abstract class DownloadSherpaOnnxTask : DefaultTask() {
+    @get:Input
+    abstract val downloadUrl: Property<String>
 
-val downloadSherpaOnnx by tasks.registering {
-    description = "Downloads sherpa-onnx-$sherpaOnnxVersion.aar (once) and verifies its SHA-256."
-    outputs.file(sherpaOnnxAar)
-    onlyIf { !sherpaOnnxAar.exists() || sha256Of(sherpaOnnxAar) != sherpaOnnxSha256 }
-    doLast {
-        sherpaOnnxAar.parentFile.mkdirs()
-        val tmp = File(sherpaOnnxAar.parentFile, sherpaOnnxAar.name + ".part")
+    @get:Input
+    abstract val expectedSha256: Property<String>
+
+    @get:OutputFile
+    abstract val outputFile: RegularFileProperty
+
+    @TaskAction
+    fun download() {
+        val dest = outputFile.get().asFile
+        val expected = expectedSha256.get()
+        if (dest.exists() && sha256Of(dest) == expected) return
+
+        dest.parentFile.mkdirs()
+        val tmp = File(dest.parentFile, dest.name + ".part")
         tmp.delete()
-        val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/sherpa-onnx-$sherpaOnnxVersion.aar"
+        val url = downloadUrl.get()
         logger.lifecycle("Downloading $url")
-        URL(url).openStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
-        val actual = sha256Of(tmp)
-        if (actual != sherpaOnnxSha256) {
-            tmp.delete()
-            throw GradleException("SHA-256 mismatch for sherpa-onnx AAR: expected $sherpaOnnxSha256 but got $actual")
+        URI(url).toURL().openStream().use { input ->
+            tmp.outputStream().use { output -> input.copyTo(output) }
         }
-        sherpaOnnxAar.delete()
-        tmp.renameTo(sherpaOnnxAar)
+        val actual = sha256Of(tmp)
+        if (actual != expected) {
+            tmp.delete()
+            throw GradleException("SHA-256 mismatch for sherpa-onnx AAR: expected $expected but got $actual")
+        }
+        dest.delete()
+        tmp.renameTo(dest)
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
 
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(downloadSherpaOnnx) }
+val downloadSherpaOnnx = tasks.register<DownloadSherpaOnnxTask>("downloadSherpaOnnx") {
+    description = "Downloads sherpa-onnx-$sherpaOnnxVersion.aar (once) and verifies its SHA-256."
+    downloadUrl.set("https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/sherpa-onnx-$sherpaOnnxVersion.aar")
+    expectedSha256.set(sherpaOnnxSha256)
+    outputFile.set(sherpaOnnxAar)
+    outputs.upToDateWhen {
+        val f = outputFile.get().asFile
+        f.exists() && f.length() > 0
+    }
+}
 
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
+tasks.named("preBuild").configure { dependsOn(downloadSherpaOnnx) }
+
 android {
     namespace = "com.itantra.transceiver"
     compileSdk {
@@ -69,14 +87,11 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-<<<<<<< HEAD
 
         // Real phones only (keeps the APK ~35 MB smaller). Add "x86_64" here to use an emulator.
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
     }
 
     buildTypes {
@@ -104,11 +119,8 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-<<<<<<< HEAD
     implementation(files(sherpaOnnxAar) { builtBy(downloadSherpaOnnx) })
     implementation(libs.kotlinx.coroutines.android)
-=======
->>>>>>> dd098fa4e62ddd28c6f31609bd3325734ad528246e39140c135b4a1d91fc6159
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
