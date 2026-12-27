@@ -16,6 +16,9 @@ import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -30,6 +33,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import java.io.ByteArrayOutputStream
@@ -140,6 +144,7 @@ class BleManager(context: Context) : BluetoothTransport {
         val TX_CHAR_UUID: UUID = UUID.fromString("b7e60001-4a7d-4e20-9a11-8ce255c00003")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
+        private const val TAG = "iTantraBLE"
         private const val REQUESTED_MTU = 512
         private const val SCAN_TIMEOUT_MS = 12_000L
         private const val WRITE_CALLBACK_TIMEOUT_MS = 5_000L
@@ -184,6 +189,7 @@ class BleManager(context: Context) : BluetoothTransport {
     private var serverTxChar: BluetoothGattCharacteristic? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var advertiseCallback: AdvertiseCallback? = null
+    private var advertisingSetCallback: AdvertisingSetCallback? = null
     private var subscribedClientDevice: BluetoothDevice? = null
     private var notificationsSubscribed: Boolean = false
 
@@ -417,9 +423,18 @@ class BleManager(context: Context) : BluetoothTransport {
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(BLE_SERVICE_UUID))
             .build()
-        val settings = ScanSettings.Builder()
+        val settingsBuilder = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && btAdapter.isLeCodedPhySupported) {
+            // Discover both legacy LE 1M and Bluetooth 5 LE Coded (Long Range) advertisements.
+            settingsBuilder
+                .setLegacy(false)
+                .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+            Log.i(TAG, "Starting BLE scan (legacy + LE Coded PHY)")
+        } else {
+            Log.i(TAG, "Starting BLE scan (LE 1M legacy)")
+        }
+        val settings = settingsBuilder.build()
 
         try {
             scanner.startScan(listOf(filter), settings, callback)
@@ -548,50 +563,133 @@ class BleManager(context: Context) : BluetoothTransport {
                 return@execute
             }
 
-            val advCallback = object : AdvertiseCallback() {
-                override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-                    updateState(myGen, TransportConnectionState.LISTENING, "Advertising BLE service...")
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                btAdapter.isLeExtendedAdvertisingSupported &&
+                btAdapter.isLeCodedPhySupported
+            ) {
+                startExtendedCodedAdvertising(btAdvertiser, myGen, server)
+            } else {
+                startLegacyAdvertising(btAdvertiser, myGen, server)
+            }
+        }
+    }
 
-                override fun onStartFailure(errorCode: Int) {
-                    if (isSessionActive(myGen)) {
-                        notifyError("BLE advertising failed (code $errorCode)")
-                        transitionToDisconnectedIfActive(myGen, "BLE advertising failed")
+    @SuppressLint("MissingPermission")
+    private fun startExtendedCodedAdvertising(
+        btAdvertiser: BluetoothLeAdvertiser,
+        myGen: Long,
+        server: BluetoothGattServer
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            startLegacyAdvertising(btAdvertiser, myGen, server)
+            return
+        }
+        val setCallback = object : AdvertisingSetCallback() {
+            override fun onAdvertisingSetStarted(
+                advertisingSet: AdvertisingSet?,
+                txPower: Int,
+                status: Int
+            ) {
+                if (!isSessionActive(myGen)) return
+                if (status == ADVERTISE_SUCCESS) {
+                    Log.i(TAG, "Extended LE Coded advertising started (txPower=$txPower dBm)")
+                    updateState(myGen, TransportConnectionState.LISTENING, "Advertising BLE service (Long Range)...")
+                } else {
+                    Log.w(TAG, "Extended LE Coded advertising failed (status=$status), falling back to legacy")
+                    synchronized(sessionLock) {
+                        if (advertisingSetCallback === this) advertisingSetCallback = null
                     }
+                    startLegacyAdvertising(btAdvertiser, myGen, server)
                 }
             }
+        }
 
+        synchronized(sessionLock) {
+            if (myGen != sessionGeneration) {
+                closeServerQuietly(server)
+                return
+            }
+            advertisingSetCallback = setCallback
+        }
+
+        val params = AdvertisingSetParameters.Builder()
+            .setLegacyMode(false)
+            .setConnectable(true)
+            .setInterval(AdvertisingSetParameters.INTERVAL_LOW)
+            .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MAX)
+            .setPrimaryPhy(BluetoothDevice.PHY_LE_CODED)
+            .setSecondaryPhy(BluetoothDevice.PHY_LE_CODED)
+            .build()
+
+        // Connectable extended advertising supports larger payloads, so UUID + name fit in one packet.
+        val advData = AdvertiseData.Builder()
+            .setIncludeDeviceName(true)
+            .addServiceUuid(ParcelUuid(BLE_SERVICE_UUID))
+            .build()
+
+        try {
+            updateState(myGen, TransportConnectionState.LISTENING, "Starting BLE server (Long Range)...")
+            btAdvertiser.startAdvertisingSet(params, advData, null, null, null, setCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "startAdvertisingSet threw ${e.message}, falling back to legacy")
             synchronized(sessionLock) {
-                if (myGen != sessionGeneration) {
-                    closeServerQuietly(server)
-                    return@execute
+                if (advertisingSetCallback === setCallback) advertisingSetCallback = null
+            }
+            startLegacyAdvertising(btAdvertiser, myGen, server)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLegacyAdvertising(
+        btAdvertiser: BluetoothLeAdvertiser,
+        myGen: Long,
+        server: BluetoothGattServer
+    ) {
+        val advCallback = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                Log.i(TAG, "Legacy BLE advertising started (TX_POWER_HIGH)")
+                updateState(myGen, TransportConnectionState.LISTENING, "Advertising BLE service...")
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                Log.e(TAG, "Legacy BLE advertising failed (code=$errorCode)")
+                if (isSessionActive(myGen)) {
+                    notifyError("BLE advertising failed (code $errorCode)")
+                    transitionToDisconnectedIfActive(myGen, "BLE advertising failed")
                 }
-                advertiseCallback = advCallback
             }
+        }
 
-            val advSettings = AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-                .setConnectable(true)
-                .build()
-
-            // Keep Service UUID in primary packet and device name in scan response to stay under 31 bytes.
-            val advData = AdvertiseData.Builder()
-                .setIncludeDeviceName(false)
-                .addServiceUuid(ParcelUuid(BLE_SERVICE_UUID))
-                .build()
-
-            val scanResponse = AdvertiseData.Builder()
-                .setIncludeDeviceName(true)
-                .build()
-
-            try {
-                updateState(myGen, TransportConnectionState.LISTENING, "Starting BLE server...")
-                btAdvertiser.startAdvertising(advSettings, advData, scanResponse, advCallback)
-            } catch (e: SecurityException) {
-                notifyError("Missing BLE advertise permission: ${e.message}")
-                disconnect("Disconnected")
+        synchronized(sessionLock) {
+            if (myGen != sessionGeneration) {
+                closeServerQuietly(server)
+                return
             }
+            advertiseCallback = advCallback
+        }
+
+        val advSettings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .setConnectable(true)
+            .build()
+
+        // Keep Service UUID in primary packet and device name in scan response to stay under 31 bytes.
+        val advData = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .addServiceUuid(ParcelUuid(BLE_SERVICE_UUID))
+            .build()
+
+        val scanResponse = AdvertiseData.Builder()
+            .setIncludeDeviceName(true)
+            .build()
+
+        try {
+            updateState(myGen, TransportConnectionState.LISTENING, "Starting BLE server...")
+            btAdvertiser.startAdvertising(advSettings, advData, scanResponse, advCallback)
+        } catch (e: SecurityException) {
+            notifyError("Missing BLE advertise permission: ${e.message}")
+            disconnect("Disconnected")
         }
     }
 
@@ -620,7 +718,19 @@ class BleManager(context: Context) : BluetoothTransport {
 
             val gattCb = createGattClientCallback(myGen, deviceName)
             val gatt = try {
-                device.connectGatt(appContext, false, gattCb, BluetoothDevice.TRANSPORT_LE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && btAdapter.isLeCodedPhySupported) {
+                    Log.i(TAG, "Connecting GATT to $deviceName with LE 1M + Coded PHY mask")
+                    device.connectGatt(
+                        appContext,
+                        false,
+                        gattCb,
+                        BluetoothDevice.TRANSPORT_LE,
+                        BluetoothDevice.PHY_LE_1M_MASK or BluetoothDevice.PHY_LE_CODED_MASK
+                    )
+                } else {
+                    Log.i(TAG, "Connecting GATT to $deviceName (LE 1M)")
+                    device.connectGatt(appContext, false, gattCb, BluetoothDevice.TRANSPORT_LE)
+                }
             } catch (e: SecurityException) {
                 notifyError("Missing BLE connect permission: ${e.message}")
                 transitionToDisconnectedIfActive(myGen, "Disconnected")
@@ -854,6 +964,7 @@ class BleManager(context: Context) : BluetoothTransport {
     ): BluetoothGattCallback {
         return object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                Log.i(TAG, "Client onConnectionStateChange status=$status newState=$newState")
                 if (!isSessionActive(generation)) {
                     closeGattQuietly(gatt)
                     return
@@ -870,10 +981,17 @@ class BleManager(context: Context) : BluetoothTransport {
                         }
                     }
                     closeGattQuietly(gatt)
-                    if (status != BluetoothGatt.GATT_SUCCESS && wasConnecting) {
-                        notifyError("BLE connection failed (status $status)")
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        notifyError(
+                            if (wasConnecting) "BLE connection failed (status $status)"
+                            else "BLE link dropped (status $status)"
+                        )
                     }
-                    transitionToDisconnectedIfActive(generation, "Disconnected from $deviceName")
+                    transitionToDisconnectedIfActive(
+                        generation,
+                        if (status != BluetoothGatt.GATT_SUCCESS) "Disconnected from $deviceName (status $status)"
+                        else "Disconnected from $deviceName"
+                    )
                     return
                 }
 
@@ -979,6 +1097,18 @@ class BleManager(context: Context) : BluetoothTransport {
                             gatt.readRemoteRssi()
                         } catch (_: SecurityException) {
                         }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && adapter?.isLeCodedPhySupported == true) {
+                            try {
+                                gatt.setPreferredPhy(
+                                    BluetoothDevice.PHY_LE_CODED_MASK,
+                                    BluetoothDevice.PHY_LE_CODED_MASK,
+                                    BluetoothDevice.PHY_OPTION_S8
+                                )
+                                Log.i(TAG, "Requested LE Coded PHY (S=8) for long range")
+                            } catch (e: Exception) {
+                                Log.w(TAG, "setPreferredPhy failed: ${e.message}")
+                            }
+                        }
                         updateState(
                             generation,
                             TransportConnectionState.CONNECTED,
@@ -991,7 +1121,22 @@ class BleManager(context: Context) : BluetoothTransport {
                 }
             }
 
+            override fun onPhyUpdate(gatt: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
+                Log.i(TAG, "Client onPhyUpdate tx=${phyLabel(txPhy)} rx=${phyLabel(rxPhy)} status=$status")
+                if (status == BluetoothGatt.GATT_SUCCESS && isSessionActive(generation)) {
+                    val mtuNow = synchronized(sessionLock) { negotiatedMtu }
+                    if (txPhy == BluetoothDevice.PHY_LE_CODED || rxPhy == BluetoothDevice.PHY_LE_CODED) {
+                        updateState(
+                            generation,
+                            TransportConnectionState.CONNECTED,
+                            "Connected to $deviceName (BLE Long Range, MTU $mtuNow)"
+                        )
+                    }
+                }
+            }
+
             override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+                Log.i(TAG, "Client onReadRemoteRssi rssi=$rssi dBm status=$status")
                 if (status == BluetoothGatt.GATT_SUCCESS && isSessionActive(generation)) {
                     synchronized(sessionLock) {
                         lastRssiDbm = rssi
@@ -1041,15 +1186,24 @@ class BleManager(context: Context) : BluetoothTransport {
                 status: Int,
                 newState: Int
             ) {
+                Log.i(TAG, "Server onConnectionStateChange device=${device.address} status=$status newState=$newState")
                 if (!isSessionActive(generation)) return
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    reassembler.clear()
+                    val subscribed = synchronized(sessionLock) { subscribedClientDevice }
+                    if (subscribed == null || subscribed.address == device.address) {
+                        reassembler.clear()
+                    }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     handleServerClientDisconnected(generation, device)
                 }
             }
 
+            override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+                Log.i(TAG, "Server onPhyUpdate device=${device.address} tx=${phyLabel(txPhy)} rx=${phyLabel(rxPhy)} status=$status")
+            }
+
             override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+                Log.i(TAG, "Server onMtuChanged device=${device.address} mtu=$mtu")
                 if (!isSessionActive(generation)) return
                 synchronized(sessionLock) {
                     negotiatedMtu = mtu.coerceAtLeast(BleFramer.DEFAULT_MTU)
@@ -1174,8 +1328,8 @@ class BleManager(context: Context) : BluetoothTransport {
         val peerName = getDeviceLabel(device)
         synchronized(sessionLock) {
             if (generation != sessionGeneration) return
-            val matches = subscribedClientDevice == null ||
-                subscribedClientDevice?.address == device.address
+            // Only react to the device currently subscribed to our GATT server (ignore unrelated background peers).
+            val matches = subscribedClientDevice?.address == device.address
             if (!matches) return
             shouldNotifyListening = currentState == TransportConnectionState.CONNECTED
             subscribedClientDevice = null
@@ -1250,7 +1404,8 @@ class BleManager(context: Context) : BluetoothTransport {
         val gatt: BluetoothGatt?,
         val server: BluetoothGattServer?,
         val advertiser: BluetoothLeAdvertiser?,
-        val advertiseCallback: AdvertiseCallback?
+        val advertiseCallback: AdvertiseCallback?,
+        val advertisingSetCallback: AdvertisingSetCallback?
     )
 
     private fun resetSessionAndAdvanceGeneration(newRole: Role): Long {
@@ -1284,28 +1439,45 @@ class BleManager(context: Context) : BluetoothTransport {
                 gatt = activeGatt,
                 server = gattServer,
                 advertiser = advertiser,
-                advertiseCallback = advertiseCallback
+                advertiseCallback = advertiseCallback,
+                advertisingSetCallback = advertisingSetCallback
             )
             activeGatt = null
             gattServer = null
             advertiser = null
             advertiseCallback = null
+            advertisingSetCallback = null
             return resources
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun performCleanup(resources: CleanupResources) {
-        if (resources.advertiser != null && resources.advertiseCallback != null && hasAdvertisePermissions()) {
-            try {
-                resources.advertiser.stopAdvertising(resources.advertiseCallback)
-            } catch (_: Exception) {
+        if (resources.advertiser != null && hasAdvertisePermissions()) {
+            if (resources.advertiseCallback != null) {
+                try {
+                    resources.advertiser.stopAdvertising(resources.advertiseCallback)
+                } catch (_: Exception) {
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && resources.advertisingSetCallback != null) {
+                try {
+                    resources.advertiser.stopAdvertisingSet(resources.advertisingSetCallback)
+                } catch (_: Exception) {
+                }
             }
         }
         closeGattQuietly(resources.gatt)
         closeServerQuietly(resources.server)
         reassembler.clear()
         protocolReceiver.clear()
+    }
+
+    private fun phyLabel(phy: Int): String = when (phy) {
+        BluetoothDevice.PHY_LE_1M -> "1M"
+        BluetoothDevice.PHY_LE_2M -> "2M"
+        BluetoothDevice.PHY_LE_CODED -> "CODED"
+        else -> phy.toString()
     }
 
     @SuppressLint("MissingPermission")

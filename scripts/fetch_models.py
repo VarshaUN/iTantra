@@ -101,6 +101,8 @@ def push(models_dir, subdirs):
         local = os.path.join(models_dir, sub)
         if os.path.isdir(local):
             adb("push", local, DEVICE_ROOT + "/")
+    # Ensure app UID can read directories created by adb shell on Android 11+ (e.g. HyperOS/OneUI).
+    adb("shell", "chmod", "-R", "775", DEVICE_ROOT, check=False)
     print("Done. Open the app > Voice tab > the model status lines should show 'ready'.")
 
 
