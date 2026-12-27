@@ -5,7 +5,8 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -94,7 +95,10 @@ fun VoiceScreen(
             }
         }
 
-        // Push-to-talk
+        val sttSupported = controller.language.sttSupported
+        val sttReady = controller.paths.sttReady(controller.language)
+
+        // Push-to-talk (uses awaitEachGesture and consumes events so verticalScroll never steals the hold).
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -103,34 +107,59 @@ fun VoiceScreen(
                     when {
                         recording -> MaterialTheme.colorScheme.error
                         busy -> MaterialTheme.colorScheme.secondary
+                        hasMic && (!sttSupported || !sttReady) -> MaterialTheme.colorScheme.surfaceVariant
                         else -> MaterialTheme.colorScheme.primary
                     },
                     RoundedCornerShape(20.dp)
                 )
-                .pointerInput(hasMic, controller.language) {
-                    detectTapGestures(
-                        onPress = {
-                            if (!hasMic) {
-                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            } else if (controller.startTalking()) {
-                                tryAwaitRelease()
-                                controller.stopAndSend()
-                            }
+                .pointerInput(hasMic) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        if (!hasMic) {
+                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            return@awaitEachGesture
                         }
-                    )
+                        if (!controller.startTalking()) {
+                            return@awaitEachGesture
+                        }
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                                if (event.changes.none { it.pressed }) break
+                            }
+                        } finally {
+                            controller.stopAndSend()
+                        }
+                    }
                 },
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = when {
                     !hasMic -> "Tap to allow microphone"
-                    recording -> "Listening..."
+                    recording -> "Listening... release to send"
                     busy -> controller.phase.label
-                    else -> "HOLD TO TALK"
+                    !sttSupported -> "Type only (${controller.language.displayName} — pick Hindi/Kannada to speak)"
+                    !sttReady -> "Model missing (${controller.language.displayName})"
+                    else -> "HOLD TO TALK (${controller.language.displayName})"
                 },
-                color = MaterialTheme.colorScheme.onPrimary,
-                style = MaterialTheme.typography.titleLarge
+                color = if (hasMic && !recording && !busy && (!sttSupported || !sttReady)) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onPrimary
+                },
+                style = if (hasMic && !recording && !busy && !sttSupported) {
+                    MaterialTheme.typography.titleMedium
+                } else {
+                    MaterialTheme.typography.titleLarge
+                }
             )
+        }
+
+        controller.log.firstOrNull()?.let { latest ->
+            Text(latest, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         if (controller.lastHeard.isNotBlank()) {

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -126,7 +127,8 @@ class VoiceController(context: Context) {
         }
         tts.stopPlayback() // do not record our own speaker output
         if (!recorder.start()) {
-            addLog("Could not open the microphone.")
+            val detail = recorder.lastError ?: "Could not open the microphone."
+            addLog("Mic error: $detail")
             return false
         }
         phase = Phase.RECORDING
@@ -136,24 +138,41 @@ class VoiceController(context: Context) {
     /** Called when the push-to-talk button is released. */
     fun stopAndSend() {
         if (phase != Phase.RECORDING) return
-        val samples = recorder.stop()
         val lang = language
-        if (samples.size < AudioRecorder.SAMPLE_RATE / 3) {
-            addLog("Too short. Hold the button while speaking.")
-            phase = Phase.IDLE
-            return
-        }
         phase = Phase.TRANSCRIBING
         scope.launch {
             try {
+                val samples = recorder.stop()
+                val audioSec = samples.size / AudioRecorder.SAMPLE_RATE.toFloat()
+                if (samples.size < AudioRecorder.SAMPLE_RATE / 3) {
+                    addLog(
+                        String.format(
+                            Locale.US,
+                            "Too short (%.2f s captured). Hold the button while speaking.",
+                            audioSec
+                        )
+                    )
+                    return@launch
+                }
+                var peak = 0f
+                for (s in samples) {
+                    val a = kotlin.math.abs(s)
+                    if (a > peak) peak = a
+                }
+                Log.i(TAG, String.format(Locale.US, "Captured %.2f s, peak=%.3f, lang=%s", audioSec, peak, lang.code))
                 val loadMs = stt.ensureLoaded(lang)
                 val start = System.nanoTime()
                 val text = stt.transcribe(samples)
                 val sttMs = (System.nanoTime() - start) / 1_000_000
-                val audioSec = samples.size / AudioRecorder.SAMPLE_RATE.toFloat()
                 mainHandler.post { lastHeard = text }
                 if (text.isBlank()) {
-                    addLog("Nothing recognised. Try again, closer to the microphone.")
+                    addLog(
+                        String.format(
+                            Locale.US,
+                            "Nothing recognised (%.1f s, peak %.2f). Try speaking louder/closer.",
+                            audioSec, peak
+                        )
+                    )
                     return@launch
                 }
                 val loadNote = if (loadMs > 0) " (+ model load $loadMs ms)" else ""
@@ -163,6 +182,7 @@ class VoiceController(context: Context) {
                 mainHandler.post { phase = Phase.SENDING }
                 sendLine(text, lang, VoiceProtocol.Kind.MSG)
             } catch (t: Throwable) {
+                Log.e(TAG, "Speech recognition failed", t)
                 addLog("Speech recognition failed: ${t.message ?: t.javaClass.simpleName}")
             } finally {
                 mainHandler.post { phase = Phase.IDLE }
@@ -307,6 +327,7 @@ class VoiceController(context: Context) {
     }
 
     private fun addLog(message: String) {
+        Log.i(TAG, message)
         val stamped = "${timeFormat.format(Date())}  $message"
         mainHandler.post {
             log.add(0, stamped)
@@ -315,6 +336,7 @@ class VoiceController(context: Context) {
     }
 
     companion object {
+        private const val TAG = "iTantraVoice"
         private const val MAX_LOG_LINES = 60
     }
 }
