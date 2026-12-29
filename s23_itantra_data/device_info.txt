@@ -1,0 +1,6 @@
+Serial: RZCXA0ZRKWJ
+ro.product.model: SM-S911B
+ro.build.version.release: 17
+ro.product.cpu.abi: arm64-v8a
+ro.soc.model: SM8550
+MemTotal:        7242452 kB
