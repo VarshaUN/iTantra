@@ -84,7 +84,14 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun requiredBluetoothPermissions(): Array<String> {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.POST_NOTIFICATIONS
+        )
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         arrayOf(
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.BLUETOOTH_SCAN,
@@ -119,6 +126,7 @@ fun BluetoothScreen() {
     var testLabSnapshot by remember { mutableStateOf(TestLabSnapshot()) }
     var currentBattery by remember { mutableStateOf(batteryMonitor.sample()) }
     var exportFeedback by remember { mutableStateOf<String?>(null) }
+    var voiceExportFeedback by remember { mutableStateOf<String?>(null) }
 
     val testLabController = remember(rfcommManager, bleManager, batteryMonitor) {
         TestLabController(
@@ -198,6 +206,31 @@ fun BluetoothScreen() {
                 "CSV export failed: ${e.message ?: "unknown error"}"
             }
             mainHandler.post { exportFeedback = resultMessage }
+        }
+    }
+
+    val createVoiceCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri == null) {
+            voiceExportFeedback = "Voice CSV export cancelled"
+            return@rememberLauncherForActivityResult
+        }
+        val csvContent = voiceController.buildBenchmarkCsv()
+        voiceExportFeedback = "Exporting Voice CSV..."
+        exportExecutor.execute {
+            val resultMessage = try {
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Unable to open output stream")
+                stream.use { out ->
+                    out.write(csvContent.toByteArray(StandardCharsets.UTF_8))
+                    out.flush()
+                }
+                "Voice CSV exported (${voiceController.benchmarkCount} rows)"
+            } catch (e: Exception) {
+                "Voice CSV export failed: ${e.message ?: "unknown error"}"
+            }
+            mainHandler.post { voiceExportFeedback = resultMessage }
         }
     }
 
@@ -418,6 +451,10 @@ fun BluetoothScreen() {
         val current = if (transportMode == TransportMode.RFCOMM) rfcommManager else bleManager
         voiceController.sender = { line -> current.sendMessage(line) }
         voiceController.isConnected = { current.getConnectionState() == TransportConnectionState.CONNECTED }
+        voiceController.localDeviceName = { current.getLocalDeviceName() }
+        voiceController.transportLabel = { transportMode.name }
+        voiceController.peerNameProvider = { current.getConnectedPeerName() ?: "" }
+        voiceController.rssiProvider = { current.getLastRssiDbm() }
         current.setAckListener { ack ->
             testLabController.onAckReceived(ack)
         }
@@ -433,6 +470,11 @@ fun BluetoothScreen() {
                     testLabController.recordSuccessfulConnection()
                 } else if (state != TransportConnectionState.CONNECTED) {
                     testLabController.onConnectionLost()
+                }
+                if (state == TransportConnectionState.CONNECTED || state == TransportConnectionState.LISTENING) {
+                    KeepAliveService.startOrUpdate(context.applicationContext, statusMessage)
+                } else if (state == TransportConnectionState.DISCONNECTED) {
+                    KeepAliveService.stop(context.applicationContext)
                 }
             }
 
@@ -461,6 +503,7 @@ fun BluetoothScreen() {
 
     DisposableEffect(Unit) {
         onDispose {
+            KeepAliveService.stop(context.applicationContext)
             testLabController.shutdown()
             voiceController.shutdown()
             rfcommManager.shutdown()
@@ -784,7 +827,15 @@ fun BluetoothScreen() {
                 VoiceScreen(
                     controller = voiceController,
                     isConnected = connectionState == TransportConnectionState.CONNECTED,
-                    connectionStatus = status
+                    connectionStatus = status,
+                    exportFeedback = voiceExportFeedback,
+                    onExportCsv = {
+                        voiceExportFeedback = null
+                        val modeTag = transportMode.name.lowercase()
+                        createVoiceCsvLauncher.launch(
+                            "itantra_voice_${modeTag}_${System.currentTimeMillis()}.csv"
+                        )
+                    }
                 )
             } else {
                 TestLabScreen(

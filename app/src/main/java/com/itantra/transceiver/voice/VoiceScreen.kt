@@ -50,6 +50,8 @@ fun VoiceScreen(
     controller: VoiceController,
     isConnected: Boolean,
     connectionStatus: String,
+    exportFeedback: String? = null,
+    onExportCsv: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var hasMic by remember {
@@ -60,6 +62,11 @@ fun VoiceScreen(
     }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         hasMic = it
+    }
+    var hasGps by remember { mutableStateOf(controller.hasLocationPermission()) }
+    val gpsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        hasGps = controller.hasLocationPermission()
+        if (hasGps) controller.setIncludeGps(true)
     }
     var typed by remember { mutableStateOf("") }
 
@@ -79,6 +86,40 @@ fun VoiceScreen(
         Text(
             (if (isConnected) "Connected: " else "Not connected: ") + connectionStatus,
             style = MaterialTheme.typography.bodyMedium
+        )
+
+        controller.activeSosAlert?.let { alert ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "SOS ALERT from ${alert.sender} (${alert.timestamp})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        "${alert.text}  [${if (alert.crcOk) "CRC32 OK" else "CRC ERROR"}]",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    OutlinedButton(onClick = { controller.dismissSosAlert() }) {
+                        Text("Dismiss alert")
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = controller.senderName,
+            onValueChange = { controller.updateSenderName(it) },
+            label = { Text("Your name (sent with SOS & messages)") },
+            placeholder = { Text(controller.localDeviceName()) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
 
         Text("Speak / receive language", style = MaterialTheme.typography.labelLarge)
@@ -214,6 +255,52 @@ fun VoiceScreen(
             OutlinedButton(onClick = { controller.stopSpeaking() }) { Text("Stop audio") }
             OutlinedButton(onClick = { controller.freeMemory() }) { Text("Free memory") }
         }
+
+        Text("Benchmark & SOS options", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(0, 10, 20, 30).forEach { pct ->
+                FilterChip(
+                    selected = controller.simulatedLossPct == pct,
+                    onClick = { controller.updateSimulatedLossPct(pct) },
+                    label = { Text(if (pct == 0) "RX Loss: 0%" else "Drop $pct%") }
+                )
+            }
+            FilterChip(
+                selected = controller.includeGpsInSos && hasGps,
+                onClick = {
+                    if (!hasGps) {
+                        gpsLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    } else {
+                        controller.setIncludeGps(!controller.includeGpsInSos)
+                    }
+                },
+                label = { Text(if (hasGps && controller.includeGpsInSos) "Offline GPS: ON" else "GPS for SOS") }
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onExportCsv,
+                enabled = controller.benchmarkCount > 0
+            ) {
+                Text("Export Voice CSV (${controller.benchmarkCount})")
+            }
+            OutlinedButton(
+                onClick = { controller.clearBenchmarks() },
+                enabled = controller.benchmarkCount > 0
+            ) {
+                Text("Clear CSV")
+            }
+        }
+        exportFeedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
         Text("Activity", style = MaterialTheme.typography.labelLarge)
         if (controller.log.isEmpty()) {

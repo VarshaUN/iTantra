@@ -148,6 +148,7 @@ class BleManager(context: Context) : BluetoothTransport {
         private const val REQUESTED_MTU = 512
         private const val SCAN_TIMEOUT_MS = 12_000L
         private const val WRITE_CALLBACK_TIMEOUT_MS = 5_000L
+        private const val RSSI_POLL_INTERVAL_MS = 2_000L
     }
 
     private enum class Role {
@@ -183,6 +184,7 @@ class BleManager(context: Context) : BluetoothTransport {
     private var activeGatt: BluetoothGatt? = null
     private var clientRxChar: BluetoothGattCharacteristic? = null
     private var clientTxChar: BluetoothGattCharacteristic? = null
+    private var rssiPollRunnable: Runnable? = null
 
     // Server state
     private var gattServer: BluetoothGattServer? = null
@@ -1097,6 +1099,7 @@ class BleManager(context: Context) : BluetoothTransport {
                             gatt.readRemoteRssi()
                         } catch (_: SecurityException) {
                         }
+                        startRssiPolling(generation, gatt)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && adapter?.isLeCodedPhySupported == true) {
                             try {
                                 gatt.setPreferredPhy(
@@ -1422,6 +1425,7 @@ class BleManager(context: Context) : BluetoothTransport {
     }
 
     private fun detachCurrentSessionAndAdvanceGeneration(): CleanupResources {
+        stopRssiPolling()
         synchronized(sessionLock) {
             sessionGeneration++
             activeRole = Role.NONE
@@ -1506,6 +1510,35 @@ class BleManager(context: Context) : BluetoothTransport {
         synchronized(sessionLock) {
             return generation == sessionGeneration
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRssiPolling(generation: Long, gatt: BluetoothGatt) {
+        stopRssiPolling()
+        val runnable = object : Runnable {
+            override fun run() {
+                val stillActive = synchronized(sessionLock) {
+                    generation == sessionGeneration &&
+                        activeGatt === gatt &&
+                        currentState == TransportConnectionState.CONNECTED
+                }
+                if (!stillActive) return
+                try {
+                    gatt.readRemoteRssi()
+                } catch (_: SecurityException) {
+                    return
+                } catch (_: Exception) {
+                }
+                mainHandler.postDelayed(this, RSSI_POLL_INTERVAL_MS)
+            }
+        }
+        rssiPollRunnable = runnable
+        mainHandler.postDelayed(runnable, RSSI_POLL_INTERVAL_MS)
+    }
+
+    private fun stopRssiPolling() {
+        rssiPollRunnable?.let { mainHandler.removeCallbacks(it) }
+        rssiPollRunnable = null
     }
 
     private fun updateState(

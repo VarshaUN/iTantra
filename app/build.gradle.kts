@@ -88,9 +88,9 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Real phones only (keeps the APK ~35 MB smaller). Add "x86_64" here to use an emulator.
+        // Real phones only (64-bit + 32-bit ARM for budget phones like Galaxy M11). Add "x86_64" for an emulator.
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
